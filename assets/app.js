@@ -1,0 +1,872 @@
+/* 경주 가이드 — 화면 로직 (해시 라우터 + 렌더러) */
+(function () {
+  'use strict';
+  var GJ = window.GJ, I = GJ.i18n;
+  var $ = function (s, el) { return (el || document).querySelector(s); };
+  var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
+  var T = function (k, v) { return I.ui(k, v); };
+  var ko = function () { return I.lang === 'ko'; };
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; });
+  }
+  var DATA_DATE = '2026-11-28';
+
+  /* ───────── 사진 (Wikimedia Commons) ───────── */
+  var PHOTOS = {
+    donggung: { p: 'a/a7/Water_reflection_of_Donggung_Palace_in_Wolji_Pond_at_blue_hour_in_Gyeongju_South_Korea.jpg', by: 'Basile Morin', lic: 'CC BY-SA 4.0' },
+    bulguksa: { p: 'e/ed/Bulguksa_temple_entrance_gate_stairs_flower_bed_and_blue_sky_in_Gyeongju_South_Korea.jpg', by: 'Basile Morin', lic: 'CC BY-SA 4.0' },
+    lanterns: { p: 'e/e6/Courtyard_of_colorful_paper_lanterns_and_shadow_patterns_at_Bulguksa_temple_Gyeongju_South_Korea.jpg', by: 'Basile Morin', lic: 'CC BY-SA 4.0' },
+    tumuli: { p: 'd/d7/Trees_surrounded_by_grassy_tumuli_at_sunset_in_Daereungwon_Tomb_Complex_of_Gyeongju_in_South_Korea.jpg', by: 'Basile Morin', lic: 'CC BY-SA 4.0' },
+    woljeong: { p: '0/02/Illuminated_Woljeonggyo_Bridge_at_blue_hour_in_Gyeongju_South_Korea.jpg', by: 'Basile Morin', lic: 'CC BY-SA 4.0' },
+    hwangnidan: { p: 'c/c2/Hwangnidan-gil_02.jpg', by: 'Seefooddiet', lic: 'CC BY-SA 4.0' },
+    hwangnidan2: { p: '2/2c/Hwangnidan-gil_01.jpg', by: 'Seefooddiet', lic: 'CC BY-SA 4.0' },
+    draken: { p: '1/17/Draken_%28Gyeongju_World%29.jpg', by: 'Christophe95', lic: 'CC BY-SA 4.0' },
+    world: { p: '7/7b/Entrance_of_Gyeongju_World_and_Draken.jpg', by: 'Christophe95', lic: 'CC BY-SA 4.0' }
+  };
+  // 사진 파일은 assets/img/<이름>.jpg (위키미디어 공용 1920px 판). 원본 주소와 저작자는 PHOTOS의 p·by·lic로 조사 기준 페이지에 표시합니다.
+  function photo(key) {
+    return PHOTOS[key] ? 'assets/img/' + key + '.jpg' : '';
+  }
+  function imgTag(key, w, eager) {
+    return '<img src="' + photo(key, w) + '" alt="" ' + (eager ? 'fetchpriority="high"' : 'loading="lazy"') + ' decoding="async">';
+  }
+
+  /* ───────── 장소 색인 ───────── */
+  var PLACES = {};
+  function hwCat(id) { return GJ.hwangridan.categories.filter(function (c) { return c.id === id; })[0]; }
+  GJ.hwangridan.categories.forEach(function (c) {
+    c.items.forEach(function (p) { p._hw = c.id; if (p.kid) PLACES[p.kid] = p; });
+  });
+  GJ.food.places.forEach(function (p) {
+    PLACES[p.kid] = p;
+    if (p.hw) {
+      var c = hwCat(p.hw);
+      p._hw = p.hw;
+      if (c && !c.items.some(function (x) { return x.kid === p.kid; })) c.items.push(p);
+    }
+  });
+  var SIGHTS = {}; GJ.attractions.items.forEach(function (a) { SIGHTS[a.id] = a; });
+  var SPOTS = {}; GJ.photospots.items.forEach(function (a) { SPOTS[a.id] = a; });
+
+  /* ───────── 점수 ───────── */
+  function bayes(r, n, prior, m) { return (r * n + prior * m) / (n + m); }
+  function avg(a) { return a.reduce(function (x, y) { return x + y; }, 0) / a.length; }
+  function clamp(v) { return Math.max(0, Math.min(5, v)); }
+  function scorePlace(p) {
+    if (p._score != null) return p._score;
+    var k = (p.k && p.k[0] != null && p.k[1] > 0) ? p.k : null;
+    var g = p.kid ? GJ.google.byKid[p.kid] : null;
+    var q = [];
+    if (k) q.push(bayes(k[0], k[1], 4.0, 30) - 4.0 + 4.2);
+    if (g) q.push(bayes(g[0], g[1], 4.4, 50) - 4.4 + 4.2);
+    var quality = q.length ? clamp(avg(q)) : 3.9;
+    var vol = (k ? k[1] : 0) + (g ? g[1] : 0) + (p.blog || 0) * 0.5;
+    var buzz = Math.min(1, Math.log(1 + vol) / Math.LN10 / 3.7);
+    p._score = Math.round((quality / 5 * 70 + buzz * 30) * 10) / 10;
+    return p._score;
+  }
+  var STAY_CFG = { yg: [2, 4.5, 80], ag: [2, 4.3, 80], g: [1, 4.1, 100], k: [1, 3.8, 30], ab: [1, 4.8, 30] };
+  function scoreStay(s) {
+    if (s._score != null) return s._score;
+    var q = [], vol = 0;
+    Object.keys(s.r || {}).forEach(function (key) {
+      var v = s.r[key], c = STAY_CFG[key]; if (!v || !c) return;
+      q.push(bayes(v[0] / c[0], v[1], c[1], c[2]) - c[1] + 4.3); vol += v[1];
+    });
+    var quality = q.length ? clamp(avg(q)) : 4.0;
+    var buzz = Math.min(1, Math.log(1 + vol) / Math.LN10 / 4.2);
+    s._score = Math.round((quality / 5 * 70 + buzz * 30) * 10) / 10;
+    return s._score;
+  }
+  function byScore(list, fn) { return list.slice().sort(function (a, b) { return fn(b) - fn(a); }); }
+
+  /* ───────── 공통 표시 ───────── */
+  function dispName(name) {
+    if (ko()) return { main: name, sub: '' };
+    var m = I.name(name);
+    return { main: m, sub: m !== name ? name : '' };
+  }
+  function nameHtml(name, cls) {
+    var d = dispName(name);
+    return '<h3 class="' + (cls || 'h3') + ' card-name">' + esc(d.main) + (d.sub ? '<span class="ko" lang="ko">' + esc(d.sub) + '</span>' : '') + '</h3>';
+  }
+  function txt(s) { // 번역문이 없으면 원문을 한국어 표시와 함께
+    if (!s) return '';
+    if (ko()) return esc(s);
+    var t = I.tx(s);
+    return t ? esc(t) : '<span lang="ko">' + esc(s) + '</span>';
+  }
+  function txOnly(s) { if (!s) return ''; if (ko()) return s; return I.tx(s) || ''; }
+  function mapLinks(name, kid, lat, lng) {
+    var q = encodeURIComponent('경주 ' + name);
+    var kakao = kid ? 'https://place.map.kakao.com/' + kid : 'https://map.kakao.com/?q=' + q;
+    var google = 'https://www.google.com/maps/search/?api=1&query=' + (lat && lng ? lat + ',' + lng : q);
+    if (lat && lng && !kid) google = 'https://www.google.com/maps/search/?api=1&query=' + q;
+    return '<a href="https://map.naver.com/p/search/' + q + '" target="_blank" rel="noopener">' + T('c.naver') + '</a>' +
+      '<a href="' + kakao + '" target="_blank" rel="noopener">' + T('c.kakao') + '</a>' +
+      '<a href="' + google + '" target="_blank" rel="noopener">' + T('c.google') + '</a>';
+  }
+  function parkingText(p) {
+    if (ko()) return p.parking || '';
+    var s = p.parking || '';
+    var t = I.tx(s); if (t) return t;
+    if (/없음|불가/.test(s)) return T('pk.s.none');
+    if (/주차 가능|전용 주차장|주차장 무료|무료|주차$|주차장$|주차장\(/.test(s)) return T('pk.s.yes');
+    return T('pk.s.check');
+  }
+  function menuText(p) {
+    if (!p.menu || !p.menu.length) return '';
+    return p.menu.map(function (m) {
+      var price = m[1] ? ' <span class="num muted">' + I.won(m[1]) + '</span>' : '';
+      if (ko()) return esc(m[0]) + price;
+      // 번역 이름 뒤에 메뉴판에 적힌 한국어 이름을 작게 붙입니다(주문할 때 가리킬 수 있도록).
+      var t = I.tx(m[0]);
+      return (t ? esc(t) + ' ' : '') + '<span class="menu-ko" lang="ko">' + esc(m[0]) + '</span>' + price;
+    }).join('<br>');
+  }
+  /* 조회수: 원문은 "84만"처럼 만 단위 */
+  function viewsText(v) {
+    if (ko() || !v) return v;
+    var m = /^([\d.]+)만$/.exec(v);
+    if (!m) return v;
+    if (I.lang !== 'en') return m[1] + '万';
+    var n = parseFloat(m[1]) * 10000;
+    return n >= 1000000 ? (Math.round(n / 10000) / 100) + 'M' : Math.round(n / 1000) + 'K';
+  }
+  function srcText(s) { return ko() ? s : (I.tx(s) || s); }
+  function fact(label, html) { return html ? '<div><dt>' + label + '</dt><dd>' + html + '</dd></div>' : ''; }
+  function ratingBadges(p) {
+    var out = '';
+    if (p.k && p.k[0] != null && p.k[1] > 0) out += '<span class="badge k">' + T('c.kakao') + ' ' + p.k[0].toFixed(1) + ' <span class="num">(' + I.num(p.k[1]) + ')</span></span>';
+    var g = p.kid ? GJ.google.byKid[p.kid] : null;
+    if (g) out += '<span class="badge g">Google ' + g[0].toFixed(1) + ' <span class="num">(' + I.num(g[1]) + ')</span></span>';
+    if (p.blog) out += '<span class="badge">' + T('c.blog', { n: I.num(p.blog) }) + '</span>';
+    return out;
+  }
+  function mediaHtml(p) {
+    var out = '';
+    var list = p.kid ? (GJ.media.byKid[p.kid] || []) : [];
+    list.forEach(function (m) { out += mediaLink(m); });
+    var men = p.kid ? GJ.media.mentions[p.kid] : null;
+    if (men) {
+      men.forEach(function (show) {
+        out += '<a href="https://www.youtube.com/results?search_query=' + encodeURIComponent(p.name + ' ' + show) + '" target="_blank" rel="noopener"><i class="play" aria-hidden="true"></i><span><b>' + T('c.mention') + ' · ' + esc(srcText(show)) + '</b><span>' + T('c.mentionNote') + '</span></span></a>';
+      });
+    }
+    return out ? '<div class="media">' + out + '</div>' : '';
+  }
+  function mediaLink(m) {
+    var meta = [srcText(m.who), m.date, m.views ? T('c.views', { n: viewsText(m.views) }) : ''].filter(Boolean).join(' · ');
+    var note = txOnly(m.note);
+    var flags = (m.sponsored ? ' · ' + T('c.sponsored') : '') + (m.unconfirmed ? ' · ' + T('c.unconfirmed') : '');
+    return '<a href="' + m.url + '" target="_blank" rel="noopener"><i class="play" aria-hidden="true"></i><span><b>' + esc(ko() ? m.show : (I.tx(m.show) || m.show)) + '</b><span>' + esc(meta) + esc(flags) + (note ? '<br>' + esc(note) : '') + '</span></span></a>';
+  }
+
+  /* 맛집·가게 카드 */
+  function placeCard(p, rank, opt) {
+    opt = opt || {};
+    var sc = scorePlace(p);
+    var badges = ratingBadges(p);
+    if (p.kakaoRank) badges += '<span class="badge dark">' + T('c.kakaoRank', { n: p.kakaoRank }) + '</span>';
+    if (p.local) badges += '<span class="badge ok">' + T('c.local') + '</span>';
+    if (p.official) badges += '<span class="badge ok">' + T('c.official') + '</span>';
+    var tags = (p.tags || []).map(function (t) { return '<span class="badge">' + esc(I.auto(t)) + '</span>'; }).join('');
+    var pros = (p.pros || []).map(function (s) { var t = txOnly(s); return t ? '<li>' + esc(t) + '</li>' : ''; }).join('');
+    var caution = txOnly(p.caution);
+    var sub = ko() ? [p.sub, p.area && opt.area ? p.area : ''].filter(Boolean).join(' · ') : (opt.catLabel || '') + (p.area && opt.area ? ' · ' + I.name(p.area) : '');
+    return '<article class="card" data-id="' + (p.kid || p.id) + '">' +
+      '<div class="card-top">' + (rank ? '<div class="rank">' + rank + '</div>' : '<div></div>') +
+      '<div class="score"><b>' + sc.toFixed(1) + '</b><span>' + T('c.score') + '</span></div></div>' +
+      nameHtml(p.name) +
+      (sub ? '<p class="card-sub">' + esc(sub) + '</p>' : '') +
+      '<p class="card-feat">' + txt(p.feat) + '</p>' +
+      '<div class="badges">' + badges + '</div>' +
+      '<dl class="facts">' +
+      fact(T('c.hours'), esc(I.auto(p.hours))) +
+      fact(T('c.parking'), esc(parkingText(p))) +
+      fact(T('c.menu'), menuText(p)) +
+      fact(T('c.addr'), '<span lang="ko">' + esc(p.addr) + '</span>') +
+      fact(T('c.tel'), p.tel ? '<a href="tel:' + esc(p.tel) + '">' + esc(p.tel) + '</a>' : '') +
+      '</dl>' +
+      (pros ? '<ul class="pros">' + pros + '</ul>' : '') +
+      (tags ? '<div class="badges">' + tags + '</div>' : '') +
+      (caution ? '<p class="note caution">' + esc(caution) + '</p>' : '') +
+      mediaHtml(p) +
+      '<div class="card-links">' + mapLinks(p.name, p.kid, p.lat, p.lng) + '</div>' +
+      '</article>';
+  }
+  function placeRow(p, rank) {
+    var sc = scorePlace(p);
+    var d = dispName(p.name);
+    return '<article class="row-card" data-id="' + (p.kid || p.id) + '">' +
+      '<div class="rank">' + rank + '</div>' +
+      '<div><h3 class="h4">' + esc(d.main) + '</h3>' + (d.sub ? '<div class="tiny" lang="ko">' + esc(d.sub) + '</div>' : '') +
+      '<div class="badges">' + ratingBadges(p) + '</div></div>' +
+      '<div class="row-info"><b>' + txt(p.feat) + '</b><br>' + esc(I.auto(p.hours)) + '<br>' + esc(parkingText(p)) +
+      '<div class="card-links" style="padding-top:8px">' + mapLinks(p.name, p.kid, p.lat, p.lng) + '</div>' + mediaHtml(p) + '</div>' +
+      '<div class="score"><b>' + sc.toFixed(1) + '</b><span>' + T('c.score') + '</span></div>' +
+      '</article>';
+  }
+  function rankBlock(items, topN, opt) {
+    var sorted = byScore(items, scorePlace);
+    var top = sorted.slice(0, topN), rest = sorted.slice(topN);
+    var html = '<div class="grid c3">' + top.map(function (p, i) { return placeCard(p, i + 1, opt); }).join('') + '</div>';
+    if (rest.length) {
+      html += '<div class="more-wrap" hidden>' + rest.map(function (p, i) { return placeRow(p, topN + i + 1); }).join('') + '</div>' +
+        '<div class="center"><button class="btn ghost sm js-more" data-n="' + rest.length + '" aria-expanded="false">' + T('c.showMore', { n: rest.length }) + '</button></div>';
+    }
+    return html;
+  }
+  function bindMore(root) {
+    $$('.js-more', root).forEach(function (b) {
+      b.addEventListener('click', function () {
+        var wrap = b.parentElement.previousElementSibling;
+        var open = wrap.hidden;
+        wrap.hidden = !open;
+        b.setAttribute('aria-expanded', String(open));
+        b.textContent = open ? T('c.showLess') : T('c.showMore', { n: b.dataset.n });
+      });
+    });
+  }
+  function chipsHtml(items, active, attr) {
+    return '<div class="chips" role="tablist">' + items.map(function (it) {
+      return '<button class="chip" role="tab" data-' + attr + '="' + it.id + '" aria-selected="' + (it.id === active) + '">' + esc(it.label) + '</button>';
+    }).join('') + '</div>';
+  }
+  function bindChips(root, attr, cb) {
+    $$('[data-' + attr + ']', root).forEach(function (b) {
+      b.addEventListener('click', function () {
+        $$('[data-' + attr + ']', root).forEach(function (x) { x.setAttribute('aria-selected', String(x === b)); });
+        cb(b.getAttribute('data-' + attr));
+      });
+    });
+  }
+  function pageHero(title, lead, photoKey, meta) {
+    return '<section class="phero' + (photoKey ? ' photo' : '') + '">' + (photoKey ? imgTag(photoKey, 1920, true) : '') +
+      '<div class="wrap"><h1 class="h1">' + esc(title) + '</h1><p class="lead">' + lead + '</p>' +
+      (meta ? '<p class="meta">' + meta + '</p>' : '') + '</div></section>';
+  }
+  function L(s) { return ko() ? s : (I.tx(s) || I.auto(s)); }     // 라벨류: 번역 → 사전
+  function Lx(s) { return ko() ? esc(s) : txt(s); }
+
+  /* ───────── 링크 해석 (코스 등에서 다른 페이지로) ───────── */
+  function refLink(ref) {
+    if (ref == null || ref === '') return '';
+    if (typeof ref === 'number') return (PLACES[ref] && PLACES[ref]._hw) ? '#/hwangridan?cat=' + PLACES[ref]._hw + '&id=' + ref : '#/food?id=' + ref;
+    if (ref.indexOf('hw:') === 0) return '#/hwangridan?cat=' + ref.slice(3);
+    if (ref.indexOf('st:') === 0) return '#/stays?sec=' + ref.slice(3);
+    if (ref.indexOf('pk:') === 0) return '#/parking';
+    if (ref === 'food:local') return '#/food?local=1';
+    if (ref === 'ev') return '#/events';
+    if (/^c\d+$/.test(ref)) return '#/courses?id=' + ref;
+    if (ref.indexOf('p-') === 0) return '#/photo?id=' + ref;
+    if (SIGHTS[ref]) return '#/sights?id=' + ref;
+    return '';
+  }
+
+  /* ═════════ 페이지: 홈 ═════════ */
+  function countPlaces() {
+    var n = Object.keys(PLACES).length + GJ.attractions.items.length + GJ.photospots.items.length + GJ.stays.items.length + GJ.events.items.length;
+    return n;
+  }
+  function tile(key, href, cta, cls, photoKey, extra) {
+    return '<section class="tile ' + (cls || '') + (photoKey ? ' photo' : '') + '">' + (photoKey ? imgTag(photoKey, 1280) : '') +
+      '<h2 class="h2">' + T('home.' + key + '.t') + '</h2><p>' + T('home.' + key + '.d') + '</p>' +
+      '<div class="btn-row"><a class="btn sm' + (photoKey || cls === 'dark' ? ' light' : '') + '" href="' + href + '">' + cta + '</a></div>' + (extra || '') + '</section>';
+  }
+  function pageHome() {
+    var hwN = GJ.hwangridan.categories.reduce(function (a, c) { return a + c.items.length; }, 0);
+    var freeLots = GJ.parking.lots.filter(function (l) { return !l.paid; }).length;
+    var html = '<section class="hero">' + imgTag('donggung', 1920, true) +
+      '<div><p class="eyebrow">' + T('home.eyebrow') + '</p><h1 class="display">' + T('home.title') + '</h1>' +
+      '<p class="lead">' + T('home.lead') + '</p>' +
+      '<div class="btn-row"><a class="btn light" href="#/courses">' + T('home.cta1') + '</a><a class="btn ghost light" href="#/hwangridan">' + T('home.cta2') + '</a></div></div>' +
+      '<p class="hero-facts"><span><b>' + T('home.fact1', { n: countPlaces() }) + '</b></span><span><b>' + T('home.fact2', { n: GJ.parking.lots.length }) + '</b></span><span>' + T('home.fact3', { d: DATA_DATE }) + '</span></p></section>';
+
+    html += '<div class="tiles">' +
+      '<section class="tile wide photo">' + imgTag('hwangnidan', 1920) + '<h2 class="h1">' + T('home.hw.t') + '</h2><p>' + T('home.hw.d') + '</p>' +
+      '<div class="btn-row"><a class="btn light" href="#/hwangridan">' + T('home.hw.c1') + '</a><a class="btn ghost light" href="#/parking">' + T('home.hw.c2') + '</a></div></section></div>';
+
+    html += '<div class="tiles two">' +
+      tile('stays', '#/stays', T('home.stays.c'), '', null, '<div class="tile-stats"><div><b>' + GJ.stays.items.length + '</b><span>' + T('home.stays.s1') + '</span></div><div><b>6</b><span>' + T('home.stays.s2') + '</span></div><div><b>4×3</b><span>' + T('st.who') + ' × ' + T('st.tier') + '</span></div></div>') +
+      tile('food', '#/food', T('home.food.c'), 'dark', null, '<div class="tile-stats"><div><b>' + GJ.food.categories.length + '</b><span>' + T('home.food.s1') + '</span></div><div><b>' + Object.keys(PLACES).length + '</b><span>' + T('home.food.s2') + '</span></div><div><b>' + GJ.media.videos.length + '</b><span>' + T('home.food.s3') + '</span></div></div>') +
+      tile('photo', '#/photo', T('home.photo.c'), '', 'woljeong') +
+      tile('sights', '#/sights', T('home.sights.c'), '', 'bulguksa') +
+      tile('events', '#/events', T('home.events.c'), '', 'lanterns') +
+      tile('world', '#/world', T('home.world.c'), '', 'draken') +
+      tile('parking', '#/parking', T('home.parking.c'), '', null, '<div class="tile-stats"><div><b>' + GJ.parking.lots.length + '</b><span>' + T('nav.parking') + '</span></div><div><b>' + freeLots + '</b><span>' + T('c.free') + '</span></div><div><b>894</b><span>' + T('home.parking.s3') + '</span></div></div>') +
+      tile('courses', '#/courses', T('home.courses.c'), 'dark', null, '<div class="tile-stats"><div><b>1–4</b><span>' + T('home.courses.s1') + '</span></div><div><b>30+</b><span>' + T('home.courses.s2') + '</span></div><div><b>' + GJ.courses.plans.length + '</b><span>' + T('nav.courses') + '</span></div></div>') +
+      '</div>';
+
+    html += '<section class="sec"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('home.news.t') + '</h2></div><div class="callout">' +
+      [1, 2, 3].map(function (n) { return '<div class="card"><span class="badge dark" style="align-self:flex-start">2026</span><h3 class="h4">' + T('home.n' + n + '.t') + '</h3><p>' + T('home.n' + n + '.d') + '</p></div>'; }).join('') +
+      '</div></div></section>';
+
+    html += '<section class="sec alt"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('home.method.t') + '</h2><p>' + T('home.method.d') + '</p></div><a class="go" href="#/about">' + T('home.method.c') + '</a></div></section>';
+    return { html: html };
+  }
+
+  /* ═════════ 페이지: 황리단길 ═════════ */
+  function pageHw(q) {
+    var cats = GJ.hwangridan.categories;
+    var active = q.cat && hwCat(q.cat) ? q.cat : 'meal';
+    var total = cats.reduce(function (a, c) { return a + c.items.length; }, 0);
+    var chipItems = cats.map(function (c) { return { id: c.id, label: L(c.label) }; });
+    var spot = q.id && PLACES[q.id] ? '<section class="sec alt" style="padding-bottom:0"><div class="wrap"><div class="grid c2">' + placeCard(PLACES[q.id], 0, { catLabel: L(hwCat(PLACES[q.id]._hw).label) }) + '</div></div></section>' : '';
+    var html = pageHero(T('hw.title'), Lx(GJ.hwangridan.intro), 'hwangnidan2', T('hw.count', { n: total }) + ' · ' + T('c.asOf', { d: GJ.hwangridan.updated })) + spot +
+      '<section class="sec" id="rank"><div class="wrap-wide"><div class="sec-head row"><div><h2 class="h2">' + T('hw.cat') + '</h2></div><a class="go sm" href="#/about">' + T('c.rankBasis') + '</a></div>' +
+      chipsHtml(chipItems, active, 'cat') + '<div id="hw-body"></div></div></section>' +
+      '<section class="sec alt" id="park"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('hw.park') + '</h2><p>' + Lx(GJ.hwangridan.parkingTip) + '</p></div><a class="btn" href="#/parking">' + T('home.parking.c') + '</a></div></section>';
+    function body(id) {
+      var c = hwCat(id);
+      var vids = (GJ.media.byCategory['hw:' + id] || []).map(mediaLink).join('');
+      $('#hw-body').innerHTML = '<p class="muted small" style="margin:6px 0 18px">' + Lx(c.note) + '</p>' +
+        rankBlock(c.items, 3, { catLabel: L(c.label) }) + (vids ? '<div class="media" style="max-width:640px;margin-top:22px">' + vids + '</div>' : '');
+      bindMore($('#hw-body'));
+    }
+    return {
+      html: html,
+      lnav: { title: T('hw.title'), href: '#/hwangridan', links: [['#rank', T('hw.cat')], ['#park', T('hw.park')]] },
+      mount: function (root) { body(active); bindChips(root, 'cat', body); }
+    };
+  }
+
+  /* ═════════ 페이지: 맛집 ═════════ */
+  function pageFood(q) {
+    var cats = GJ.food.categories;
+    var all = [];
+    cats.forEach(function (c) { c.kids.forEach(function (k) { if (PLACES[k] && all.indexOf(PLACES[k]) === -1) all.push(PLACES[k]); }); });
+    var mealCats = cats.filter(function (c) { return c.id !== 'snack'; });
+    var mealAll = [];
+    mealCats.forEach(function (c) { c.kids.forEach(function (k) { if (PLACES[k] && mealAll.indexOf(PLACES[k]) === -1) mealAll.push(PLACES[k]); }); });
+    var top5 = byScore(mealAll, scorePlace).slice(0, 5);
+    var active = q.cat || 'meat';
+    var localOnly = q.local === '1';
+    var chipItems = cats.map(function (c) { return { id: c.id, label: L(c.label) }; });
+    var spot = q.id && PLACES[q.id] ? '<section class="sec alt" style="padding-bottom:0"><div class="wrap"><div class="grid c2">' + placeCard(PLACES[q.id], 0, { area: true }) + '</div></div></section>' : '';
+    var html = pageHero(T('fo.title'), T('fo.lead'), null, T('c.unit.place', { n: all.length }) + ' · ' + T('c.asOf', { d: GJ.food.updated })) + spot +
+      '<section class="sec" id="top5"><div class="wrap-wide"><div class="sec-head row"><h2 class="h2">' + T('fo.top5') + '</h2><a class="go sm" href="#/about">' + T('c.rankBasis') + '</a></div>' +
+      '<div class="grid c3">' + top5.slice(0, 3).map(function (p, i) { return placeCard(p, i + 1, { area: true }); }).join('') + '</div>' +
+      '<div class="more-wrap">' + top5.slice(3).map(function (p, i) { return placeRow(p, i + 4); }).join('') + '</div></div></section>' +
+      '<section class="sec alt" id="cat"><div class="wrap-wide"><div class="sec-head"><h2 class="h2">' + T('fo.byCat') + '</h2></div>' +
+      chipsHtml(chipItems, active, 'fcat') +
+      '<div class="chips" style="padding-top:0"><button class="chip" id="local-toggle" aria-pressed="' + localOnly + '">' + T('c.local') + '</button></div>' +
+      '<div id="food-body"></div><p class="note" style="margin-top:20px">' + T('fo.naverNote') + '</p></div></section>' +
+      '<section class="sec" id="video"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('fo.videos') + '</h2><p>' + T('fo.videosLead') + '</p></div><div class="media video-list">' + GJ.media.videos.map(mediaLink).join('') + '</div></div></section>';
+    function body() {
+      var c = cats.filter(function (x) { return x.id === active; })[0] || cats[0];
+      var items = c.kids.map(function (k) { return PLACES[k]; }).filter(Boolean);
+      if (localOnly) items = items.filter(function (p) { return p.local; });
+      $('#food-body').innerHTML = '<p class="muted small" style="margin:6px 0 18px">' + Lx(c.note) + (localOnly ? ' · ' + Lx(GJ.food.localNote) : '') + '</p>' +
+        (items.length ? rankBlock(items, 3, { area: true, catLabel: L(c.label) }) : '<p class="empty">' + T('st.none') + '</p>');
+      bindMore($('#food-body'));
+    }
+    return {
+      html: html,
+      lnav: { title: T('fo.title'), href: '#/food', links: [['#top5', T('fo.top5')], ['#cat', T('fo.byCat')], ['#video', T('fo.videos')]] },
+      mount: function (root) {
+        body();
+        bindChips(root, 'fcat', function (id) { active = id; body(); });
+        $('#local-toggle').addEventListener('click', function () { localOnly = !localOnly; this.setAttribute('aria-pressed', String(localOnly)); body(); });
+      }
+    };
+  }
+
+  /* ═════════ 페이지: 숙소 ═════════ */
+  function stayCard(s, rank) {
+    var S = GJ.stays;
+    var plats = {}; S.platforms.forEach(function (p) { plats[p.id] = p; });
+    var cls = { yg: 'y', ag: 'a', g: 'g', k: 'k', ab: 'b' };
+    var badges = Object.keys(s.r || {}).map(function (key) {
+      var v = s.r[key]; var p = plats[key];
+      return '<span class="badge ' + cls[key] + '">' + esc(L(p.name)) + ' ' + v[0] + (p.scale === 10 ? '/10' : '') + ' <span class="num">(' + I.num(v[1]) + ')</span></span>';
+    }).join('');
+    var type = S.types.filter(function (t) { return t.id === s.type; })[0];
+    var tier = S.tiers.filter(function (t) { return t.id === s.tier; })[0];
+    var pros = (s.pros || []).map(function (x) { var t = txOnly(x); return t ? '<li>' + esc(t) + '</li>' : ''; }).join('');
+    var links = s.url ? '<a href="' + s.url + '" target="_blank" rel="noopener">' + T('st.book') + ' (Airbnb)</a>' :
+      S.platforms.filter(function (p) { return p.q; }).map(function (p) { return '<a href="' + p.q + encodeURIComponent((p.id === 'nv' || p.id === 'k' ? '경주 ' : '') + s.name) + '" target="_blank" rel="noopener">' + esc(L(p.name)) + '</a>'; }).join('');
+    var note = txOnly(s.note), caution = txOnly(s.caution);
+    return '<article class="card" data-id="' + s.id + '">' +
+      '<div class="card-top">' + (rank ? '<div class="rank">' + rank + '</div>' : '<div></div>') + '<div class="score"><b>' + scoreStay(s).toFixed(1) + '</b><span>' + T('c.score') + '</span></div></div>' +
+      nameHtml(s.name) +
+      '<p class="card-sub">' + esc(I.auto(s.cls)) + ' · ' + esc(I.name(s.area)) + '</p>' +
+      '<p class="card-feat">' + txt(s.feat) + '</p>' +
+      '<div class="badges">' + badges + (s.official ? '<span class="badge ok">' + T('c.official') + '</span>' : '') + '</div>' +
+      '<dl class="facts">' +
+      fact(T('c.price'), s.ref ? esc(T('st.ref', { p: I.won(s.ref) })) + ' <span class="badge" style="margin-left:4px">' + esc(L(tier.label)) + '</span>' : esc(L(tier.label))) +
+      fact(T('st.type'), esc(L(type.label))) +
+      fact(T('c.parking'), esc(parkingText(s))) +
+      '</dl>' +
+      (pros ? '<ul class="pros">' + pros + '</ul>' : '') +
+      (note ? '<p class="note">' + esc(note) + '</p>' : '') + (caution ? '<p class="note caution">' + esc(caution) + '</p>' : '') +
+      '<div class="card-links">' + links + '</div></article>';
+  }
+  function stayRow(s, rank) {
+    var d = dispName(s.name);
+    return '<article class="row-card" data-id="' + s.id + '"><div class="rank">' + rank + '</div>' +
+      '<div><h3 class="h4">' + esc(d.main) + '</h3>' + (d.sub ? '<div class="tiny" lang="ko">' + esc(d.sub) + '</div>' : '') + '<div class="tiny">' + esc(I.auto(s.cls)) + ' · ' + esc(I.name(s.area)) + '</div></div>' +
+      '<div class="row-info"><b>' + txt(s.feat) + '</b><br>' + (s.ref ? esc(T('st.ref', { p: I.won(s.ref) })) : '') + '</div>' +
+      '<div class="score"><b>' + scoreStay(s).toFixed(1) + '</b><span>' + T('c.score') + '</span></div></article>';
+  }
+  function pageStays(q) {
+    var S = GJ.stays;
+    var st = { group: 'couple', tier: 'mid', type: 'all', plat: 'yg' };
+    var groups = S.groups.map(function (g) { return { id: g.id, label: L(g.label) }; });
+    var tiers = S.tiers.map(function (t) { return { id: t.id, label: L(t.label) }; });
+    var types = [{ id: 'all', label: T('c.all') }].concat(S.types.filter(function (t) { return t.id !== 'month'; }).map(function (t) { return { id: t.id, label: L(t.label) }; }));
+    var plats = S.platforms.filter(function (p) { return S.ranks[p.id] && S.ranks[p.id].lists; }).map(function (p) { return { id: p.id, label: L(p.name) }; });
+    var html = pageHero(T('st.title'), T('st.lead'), null, T('c.unit.place', { n: S.items.length }) + ' · ' + T('c.asOf', { d: S.updated })) +
+      '<section class="sec" id="top"><div class="wrap-wide"><div class="sec-head row"><h2 class="h2">' + T('st.top') + '</h2><a class="go sm" href="#/about">' + T('c.rankBasis') + '</a></div>' +
+      '<div class="filter"><span class="filter-label">' + T('st.who') + '</span>' + chipsHtml(groups, st.group, 'grp') + '</div>' +
+      '<div class="filter"><span class="filter-label">' + T('st.tier') + '</span>' + chipsHtml(tiers, st.tier, 'tier') + '</div>' +
+      '<div class="filter"><span class="filter-label">' + T('st.type') + '</span>' + chipsHtml(types, st.type, 'type') + '</div>' +
+      '<div id="stay-body"></div><p class="note" style="margin-top:20px">' + Lx(S.refNote) + '</p></div></section>' +
+      '<section class="sec alt" id="plat"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('st.platTitle') + '</h2><p>' + T('st.platLead') + '</p></div>' +
+      chipsHtml(plats, st.plat, 'plat') + '<div id="plat-body"></div>' +
+      '<div class="sec-head" style="margin-top:36px;margin-bottom:14px"><h3 class="h3">' + T('st.links') + '</h3></div><div class="plat">' +
+      '<a class="btn sm" href="' + S.agodaScannerUrl + '" target="_blank" rel="noopener">' + T('st.scanner') + '</a>' +
+      S.platforms.map(function (p) { return '<a class="btn ghost sm" href="' + p.url + '" target="_blank" rel="noopener">' + esc(L(p.name)) + '</a>'; }).join('') +
+      '</div><p class="note">' + esc(L('네이버')) + ' · ' + esc(L('NOL(구 야놀자)')) + ': ' + T('st.linkOnly') + '</p></div></section>' +
+      '<section class="sec" id="month"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('st.month') + '</h2><p>' + Lx(S.ranks.m33.note) + '</p></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>' + T('st.area') + '</th><th>' + T('st.type') + '</th><th class="r">' + T('st.week') + '</th><th class="r">' + T('st.fourweeks') + '</th></tr></thead><tbody>' +
+      S.ranks.m33.monthly.map(function (m) { return '<tr><th>' + esc(I.name(m.area)) + '</th><td>' + (ko() ? esc(m.name) : '<span lang="ko">' + esc(m.name) + '</span>') + '</td><td class="r">' + I.won(m.week) + '</td><td class="r">' + I.won(m.week * 4) + '</td></tr>'; }).join('') +
+      '</tbody></table></div><div class="btn-row" style="margin-top:18px"><a class="btn ghost sm" href="' + S.platforms.filter(function (p) { return p.id === 'm33'; })[0].url + '" target="_blank" rel="noopener">' + T('st.open', { p: L('삼삼엠투') }) + '</a><a class="go sm" href="#/courses?id=c30">' + T('home.courses.c') + '</a></div></div></section>' +
+      '<section class="sec alt" id="types"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('st.typesTitle') + '</h2></div><div class="grid c3">' +
+      S.types.map(function (t) { return '<div class="card"><h3 class="h4">' + esc(L(t.label)) + '</h3><p class="card-feat">' + Lx(t.note) + '</p></div>'; }).join('') + '</div></div></section>';
+    function body() {
+      var items = S.items.filter(function (s) { return s.groups.indexOf(st.group) !== -1 && s.tier === st.tier && (st.type === 'all' || s.type === st.type); });
+      var sorted = byScore(items, scoreStay);
+      var top = sorted.slice(0, 3), rest = sorted.slice(3);
+      $('#stay-body').innerHTML = !sorted.length ? '<p class="empty">' + T('st.none') + '</p>' :
+        '<div class="grid c3">' + top.map(function (s, i) { return stayCard(s, i + 1); }).join('') + '</div>' +
+        (rest.length ? '<div class="more-wrap" hidden>' + rest.map(function (s, i) { return stayRow(s, i + 4); }).join('') + '</div><div class="center"><button class="btn ghost sm js-more" data-n="' + rest.length + '" aria-expanded="false">' + T('c.showMore', { n: rest.length }) + '</button></div>' : '');
+      bindMore($('#stay-body'));
+    }
+    function platBody() {
+      var r = S.ranks[st.plat]; var p = S.platforms.filter(function (x) { return x.id === st.plat; })[0];
+      $('#plat-body').innerHTML = '<p class="muted small" style="margin:6px 0 16px">' + Lx(r.basis) + '</p><div class="grid c2">' +
+        r.lists.map(function (l) {
+          return '<div class="table-wrap"><table><thead><tr><th>' + T('st.rank') + '</th><th>' + esc(L(l.label)) + '</th><th class="r">' + T('st.rating') + '</th><th class="r">' + T('st.count') + '</th></tr></thead><tbody>' +
+            l.rows.map(function (row, i) { var d = dispName(row[0]); return '<tr><td class="r">' + (i + 1) + '</td><th>' + esc(d.main) + (d.sub ? '<div class="tiny" lang="ko">' + esc(d.sub) + '</div>' : '') + '</th><td class="r">' + row[1] + '</td><td class="r">' + row[2] + '</td></tr>'; }).join('') +
+            '</tbody></table></div>';
+        }).join('') + '</div><div class="btn-row" style="margin-top:16px"><a class="btn ghost sm" href="' + p.url + '" target="_blank" rel="noopener">' + T('st.open', { p: L(p.name) }) + '</a></div>';
+    }
+    return {
+      html: html,
+      lnav: { title: T('st.title'), href: '#/stays', links: [['#top', T('st.top')], ['#plat', T('st.platTitle')], ['#month', T('st.month')], ['#types', T('st.typesTitle')]] },
+      mount: function (root) {
+        body(); platBody();
+        bindChips($('#top'), 'grp', function (id) { st.group = id; body(); });
+        bindChips($('#top'), 'tier', function (id) { st.tier = id; body(); });
+        bindChips($('#top'), 'type', function (id) { st.type = id; body(); });
+        bindChips($('#plat'), 'plat', function (id) { st.plat = id; platBody(); });
+        if (q.sec === 'month') setTimeout(function () { var el = $('#month'); if (el) el.scrollIntoView(); }, 60);
+      }
+    };
+  }
+
+  /* ═════════ 페이지: 관광지 ═════════ */
+  function feeText(a) {
+    if (!a.fee) return L(a.feeText);
+    var f = a.fee, parts = [];
+    if (f[0] != null) parts.push(T('c.adult') + ' ' + I.won(f[0]));
+    if (f[1] != null) parts.push(T('c.teen') + ' ' + I.won(f[1]));
+    if (f[2] != null) parts.push(T('c.child') + ' ' + I.won(f[2]));
+    return parts.join(' · ');
+  }
+  function sightCard(a) {
+    var pros = (a.pros || []).map(function (s) { var t = txOnly(s); return t ? '<li>' + esc(t) + '</li>' : ''; }).join('');
+    var tips = txOnly(a.tips);
+    var badges = '';
+    if (a.k) badges += '<span class="badge k">' + T('c.kakao') + ' ' + a.k[0].toFixed(1) + ' <span class="num">(' + I.num(a.k[1]) + ')</span></span>';
+    badges += a.fee ? '<span class="badge warn">' + T('c.paid') + '</span>' : (/무료/.test(a.feeText || '') ? '<span class="badge ok">' + T('c.free') + '</span>' : '');
+    var extraFee = a.fee && a.feeText ? txOnly(a.feeText) : '';
+    return '<article class="card" data-id="' + a.id + '" id="s-' + a.id + '">' + nameHtml(a.name) +
+      '<p class="card-sub">' + esc(I.name(a.area)) + '</p><p class="card-feat">' + txt(a.feat) + '</p>' +
+      '<div class="badges">' + badges + '</div><dl class="facts">' +
+      fact(T('c.open'), esc(L(a.hours))) +
+      fact(T('c.closed'), a.closed ? esc(L(a.closed)) : '') +
+      fact(T('c.fee'), esc(feeText(a)) + (extraFee ? '<br><span class="muted">' + esc(extraFee) + '</span>' : '')) +
+      fact(T('c.discount'), a.discount ? esc(txOnly(a.discount) || (ko() ? a.discount : '')) : '') +
+      fact(T('c.parking'), esc(L(a.parking))) +
+      fact(T('c.stay'), esc(I.auto(a.stay))) +
+      fact(T('c.tel'), a.tel ? '<a href="tel:' + a.tel + '">' + a.tel + '</a>' : '') +
+      '</dl>' + (pros ? '<ul class="pros">' + pros + '</ul>' : '') + (tips ? '<p class="note">' + esc(tips) + '</p>' : '') +
+      '<div class="card-links">' + mapLinks(a.name, a.kid, a.lat, a.lng) + '</div></article>';
+  }
+  function pageSights(q) {
+    var A = GJ.attractions, D = A.discounts;
+    var active = (q.id && SIGHTS[q.id]) ? SIGHTS[q.id].cat : 'heritage';
+    var chipItems = A.categories.map(function (c) { return { id: c.id, label: L(c.label) }; });
+    var paid = A.items.filter(function (a) { return a.fee; });
+    var li = function (arr) { return '<ul class="bullets">' + arr.map(function (s) { return '<li>' + Lx(s) + '</li>'; }).join('') + '</ul>'; };
+    var html = pageHero(T('si.title'), T('si.lead'), 'bulguksa', T('c.unit.place', { n: A.items.length }) + ' · ' + T('c.asOf', { d: A.updated })) +
+      '<section class="sec" id="disc"><div class="wrap"><div class="sec-head"><h2 class="h2">' + Lx(D.title) + '</h2><p>' + T('si.applies') + ': ' + Lx(D.sites) + '</p></div>' +
+      '<div class="grid c3"><div class="card"><h3 class="h4">' + T('si.freeWho') + '</h3><div style="margin-top:12px">' + li(D.free) + '</div></div>' +
+      '<div class="card"><h3 class="h4">' + T('si.cut') + '</h3><div style="margin-top:12px">' + li(D.cut) + '</div><p class="note">' + Lx(D.ages) + '</p></div>' +
+      '<div class="card"><h3 class="h4">' + T('si.freeSites') + '</h3><div class="badges" style="margin-top:14px">' + D.freeSites.map(function (s) { return '<span class="badge ok">' + esc(I.name(s)) + '</span>'; }).join('') + '</div></div></div></div></section>' +
+      '<section class="sec alt" id="table"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('si.table') + '</h2></div><div class="table-wrap"><table><thead><tr><th>' + T('si.th.name') + '</th><th class="r">' + T('si.th.fee') + '</th><th>' + T('c.open') + '</th><th>' + T('c.parking') + '</th></tr></thead><tbody>' +
+      paid.map(function (a) { return '<tr><th><a href="#/sights?id=' + a.id + '">' + esc(I.name(a.name)) + '</a></th><td class="r">' + a.fee.map(function (v) { return v == null ? '–' : I.num(v); }).join(' / ') + '</td><td>' + esc(L(a.hours)) + '</td><td>' + esc(L(a.parking)) + '</td></tr>'; }).join('') +
+      '</tbody></table></div></div></section>' +
+      '<section class="sec" id="list"><div class="wrap-wide"><div class="sec-head"><h2 class="h2">' + T('si.list') + '</h2></div>' + chipsHtml(chipItems, active, 'scat') + '<div id="sight-body" class="grid c3"></div></div></section>';
+    function body(id) {
+      $('#sight-body').innerHTML = A.items.filter(function (a) { return a.cat === id; }).map(sightCard).join('');
+    }
+    return {
+      html: html,
+      lnav: { title: T('si.title'), href: '#/sights', links: [['#disc', T('c.discount')], ['#table', T('si.table')], ['#list', T('si.list')]] },
+      mount: function (root) {
+        body(active); bindChips(root, 'scat', body);
+        if (q.id) setTimeout(function () { var el = $('#s-' + q.id); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('lot', 'active'); } }, 80);
+      }
+    };
+  }
+
+  /* ═════════ 페이지: 포토스팟 ═════════ */
+  function spotCard(s) {
+    var pros = (s.pros || []).map(function (x) { var t = txOnly(x); return t ? '<li>' + esc(t) + '</li>' : ''; }).join('');
+    var tips = txOnly(s.tips), spot = txOnly(s.spot);
+    return '<article class="card" data-id="' + s.id + '" id="s-' + s.id + '">' + nameHtml(s.name) +
+      '<p class="card-feat">' + txt(s.feat) + '</p><dl class="facts">' +
+      fact(T('c.best'), esc(L(s.best))) + fact(T('c.season'), esc(L(s.season))) + fact(T('c.spot'), esc(spot)) +
+      fact(T('c.fee'), esc(L(s.fee))) + fact(T('c.open'), esc(L(s.hours))) + fact(T('c.parking'), esc(L(s.parking))) +
+      '</dl>' + (pros ? '<ul class="pros">' + pros + '</ul>' : '') + (tips ? '<p class="note">' + esc(tips) + '</p>' : '') +
+      (s.approx ? '<p class="note">' + T('c.approx') + '</p>' : '') +
+      '<div class="card-links">' + mapLinks(s.name, null, s.lat, s.lng) + '</div></article>';
+  }
+  function pagePhoto(q) {
+    var P = GJ.photospots;
+    var active = (q.id && SPOTS[q.id]) ? SPOTS[q.id].cat : 'night';
+    var chipItems = P.categories.map(function (c) { return { id: c.id, label: L(c.label) }; });
+    var html = pageHero(T('ph.title'), T('ph.lead'), 'woljeong', T('c.unit.place', { n: P.items.length }) + ' · ' + T('c.asOf', { d: P.updated })) +
+      '<section class="sec" id="cal"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('ph.cal') + '</h2></div><div class="cal">' +
+      P.calendar.map(function (c) { return '<div><span>' + esc(L(c.m)) + '</span><b>' + esc(L(c.what)) + '</b>' + Lx(c.where) + '</div>'; }).join('') + '</div></div></section>' +
+      '<section class="sec alt" id="list"><div class="wrap-wide"><div class="sec-head"><h2 class="h2">' + T('ph.title') + '</h2></div>' + chipsHtml(chipItems, active, 'pcat') + '<div id="spot-body" class="grid c3"></div></div></section>';
+    function body(id) { $('#spot-body').innerHTML = P.items.filter(function (s) { return s.cat === id; }).map(spotCard).join(''); }
+    return {
+      html: html,
+      lnav: { title: T('ph.title'), href: '#/photo', links: [['#cal', T('ph.cal')], ['#list', T('ph.title')]] },
+      mount: function (root) {
+        body(active); bindChips(root, 'pcat', body);
+        if (q.id) setTimeout(function () { var el = $('#s-' + q.id); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('lot', 'active'); } }, 80);
+      }
+    };
+  }
+
+  /* ═════════ 페이지: 행사·축제 ═════════ */
+  function eventCard(e, catLabel) {
+    var review = txOnly(e.review), tips = txOnly(e.tips);
+    var q = encodeURIComponent(e.name + ' 후기');
+    return '<article class="card" data-id="' + e.id + '"><div class="badges" style="margin-top:0"><span class="badge dark">' + T('ev.month', { m: ko() || I.lang !== 'en' ? e.month : ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][e.month] }) + '</span><span class="badge">' + esc(catLabel) + '</span>' +
+      (/무료/.test(e.fee) ? '<span class="badge ok">' + T('c.free') + '</span>' : '') + '</div>' + nameHtml(e.name) +
+      '<p class="card-feat">' + txt(e.desc) + '</p><dl class="facts">' +
+      fact(T('c.when'), e.date2026 ? esc(L(e.date2026)) : '') + fact(T('c.usual'), esc(L(e.usual))) + fact(T('c.place'), Lx(e.place)) +
+      fact(T('c.fee'), Lx(e.fee)) + fact(T('c.parking'), e.parking ? esc(L(e.parking)) : '') + fact(T('ev.review'), review ? esc(review) : '') +
+      '</dl>' + (tips ? '<p class="note">' + esc(tips) + '</p>' : '') + (e.approx ? '<p class="note">' + T('c.approx') + '</p>' : '') +
+      '<div class="card-links">' + (e.link ? '<a href="' + e.link + '" target="_blank" rel="noopener">' + T('c.site') + '</a>' : '') +
+      '<a href="https://search.naver.com/search.naver?where=blog&query=' + q + '" target="_blank" rel="noopener">' + T('ev.find') + '</a>' +
+      '<a href="https://www.youtube.com/results?search_query=' + q + '" target="_blank" rel="noopener">YouTube</a>' +
+      '<span class="tiny">' + T('c.src') + ': ' + esc(srcText(e.src)) + '</span></div></article>';
+  }
+  function pageEvents() {
+    var E = GJ.events;
+    var cats = [{ id: 'all', label: T('c.all') }].concat(E.categories.map(function (c) { return { id: c.id, label: L(c.label) }; }));
+    var label = {}; E.categories.forEach(function (c) { label[c.id] = L(c.label); });
+    var html = pageHero(T('ev.title'), Lx(E.note), 'lanterns', T('c.asOf', { d: E.updated })) +
+      '<section class="sec"><div class="wrap-wide">' + chipsHtml(cats, 'all', 'ecat') + '<div id="event-body" class="grid c3" style="margin-top:10px"></div></div></section>';
+    function body(id) {
+      var items = E.items.filter(function (e) { return id === 'all' || e.cat === id; }).sort(function (a, b) { return a.month - b.month; });
+      $('#event-body').innerHTML = items.map(function (e) { return eventCard(e, label[e.cat]); }).join('');
+    }
+    return { html: html, lnav: { title: T('ev.title'), href: '#/events', links: [] }, mount: function (root) { body('all'); bindChips(root, 'ecat', body); } };
+  }
+
+  /* ═════════ 페이지: 경주월드 ═════════ */
+  function pageWorld() {
+    var W = GJ.world, P = W.park;
+    var li = function (arr) { return '<ul class="bullets">' + arr.map(function (s) { return '<li>' + Lx(s) + '</li>'; }).join('') + '</ul>'; };
+    var html = '<section class="phero photo">' + imgTag('world', 1920, true) + '<div class="wrap"><h1 class="h1">' + T('wo.title') + '</h1><p class="lead">' + Lx(P.intro) + '</p>' +
+      '<div class="btn-row" style="justify-content:center;margin-top:20px"><a class="btn light" href="' + P.url + '" target="_blank" rel="noopener">' + T('wo.official') + '</a></div></div></section>' +
+      '<section class="sec" id="fee"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('wo.tickets') + '</h2><p>' + Lx(P.ages) + '</p></div>' +
+      '<div class="kv">' + [['c.adult', P.tickets[0].adult], ['c.teen', P.tickets[0].teen], ['c.child', P.tickets[0].child]].map(function (x) { return '<div><b>' + I.won(x[1]) + '</b><span>' + T(x[0]) + ' · ' + esc(L(P.tickets[0].name)) + '</span></div>'; }).join('') + '</div>' +
+      '<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>' + T('wo.th.type') + '</th><th class="r">' + T('c.adult') + '</th><th class="r">' + T('c.teen') + '</th><th class="r">' + T('c.child') + '</th></tr></thead><tbody>' +
+      P.tickets.map(function (t) { return '<tr><th>' + Lx(t.name) + '</th><td class="r">' + I.won(t.adult) + '</td><td class="r">' + I.won(t.teen) + '</td><td class="r">' + I.won(t.child) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+      '<div class="sec-head" style="margin-top:40px"><h3 class="h3">' + T('wo.discounts') + '</h3><p>' + Lx(P.discountNote) + '</p></div>' +
+      '<div class="table-wrap"><table><thead><tr><th>' + T('wo.th.who') + '</th><th class="r">' + T('wo.th.price') + '</th><th>' + T('wo.th.note') + '</th></tr></thead><tbody>' +
+      P.discounts.map(function (d) { return '<tr><th>' + Lx(d.who) + '</th><td class="r">' + esc(L(d.price)) + '</td><td>' + Lx(d.note) + '</td></tr>'; }).join('') + '</tbody></table></div></div></section>' +
+      '<section class="sec alt" id="info"><div class="wrap"><div class="grid c2">' +
+      '<div class="card"><h3 class="h4">' + T('wo.hours') + '</h3><p class="card-feat">' + Lx(P.hours.rule) + '</p><p class="note">' + Lx(P.hours.pm) + '</p><p class="note">' + Lx(P.hours.winter) + '</p><div class="card-links"><a href="' + P.hours.link + '" target="_blank" rel="noopener">' + T('wo.official') + '</a></div></div>' +
+      '<div class="card"><h3 class="h4">' + T('c.parking') + '</h3><p class="card-feat">' + Lx(P.parking) + '</p><div class="card-links"><a href="#/parking">' + T('home.parking.c') + '</a></div></div>' +
+      '<div class="card"><h3 class="h4">' + T('wo.rides') + '</h3><dl class="facts">' + P.rides.map(function (r) { return fact('<span lang="ko">' + esc(r.name) + '</span>', Lx(r.desc)); }).join('') + '</dl><p class="note">' + Lx(P.ridesNote) + '</p></div>' +
+      '<div class="card"><h3 class="h4">' + T('wo.transit') + '</h3><div style="margin-top:12px">' + li(P.transit) + '</div></div>' +
+      '<div class="card"><h3 class="h4">' + T('wo.tips') + '</h3><div style="margin-top:12px">' + li(P.tips) + '</div></div>' +
+      '<div class="card"><h3 class="h4">' + T('wo.near') + '</h3><div class="badges" style="margin-top:14px">' + W.nearby.map(function (id) { return SIGHTS[id] ? '<a class="badge" href="#/sights?id=' + id + '">' + esc(I.name(SIGHTS[id].name)) + '</a>' : ''; }).join('') + '</div></div>' +
+      '</div></div></section>' +
+      '<section class="sec" id="water"><div class="wrap-wide"><div class="sec-head"><h2 class="h2">' + T('wo.water') + '</h2></div><div class="grid c3">' +
+      W.water.map(function (w) {
+        var pros = (w.pros || []).map(function (x) { var t = txOnly(x); return t ? '<li>' + esc(t) + '</li>' : ''; }).join('');
+        var tips = txOnly(w.tips);
+        return '<article class="card">' + nameHtml(w.name) + '<p class="card-sub">' + Lx(w.kind) + '</p><p class="card-feat">' + txt(w.feat) + '</p><dl class="facts">' +
+          fact(T('wo.season'), Lx(w.season)) +
+          fact(T('wo.th.price'), w.prices.map(function (p) { return Lx(p.name) + ' — ' + T('c.adult') + ' ' + I.won(p.adult) + (p.child ? ' · ' + T('c.child') + ' ' + I.won(p.child) : ''); }).join('<br>')) +
+          fact(T('c.parking'), Lx(w.parking)) + fact(T('c.tel'), w.tel) + '</dl>' + (pros ? '<ul class="pros">' + pros + '</ul>' : '') + (tips ? '<p class="note">' + esc(tips) + '</p>' : '') +
+          '<div class="card-links"><a href="' + w.url + '" target="_blank" rel="noopener">' + T('c.site') + '</a>' + mapLinks(w.name, null, w.lat, w.lng) + '</div></article>';
+      }).join('') + '</div></div></section>';
+    return { html: html, lnav: { title: T('wo.title'), href: '#/world', links: [['#fee', T('wo.tickets')], ['#info', T('wo.hours')], ['#water', T('wo.water')]] } };
+  }
+
+  /* ═════════ 페이지: 주차장 ═════════ */
+  function lotCard(l) {
+    var pros = (l.pros || []).map(function (x) { var t = txOnly(x); return t ? '<li>' + esc(t) + '</li>' : ''; }).join('');
+    var note = txOnly(l.note), fee = txOnly(l.fee);
+    return '<article class="card lot" data-lot="' + l.id + '" tabindex="0">' +
+      '<div class="badges" style="margin-top:0"><span class="badge ' + (l.paid ? 'warn' : 'ok') + '">' + esc(I.auto(l.feeLabel)) + '</span>' +
+      (l.spaces ? '<span class="badge">' + T('pk.spaces', { n: I.num(l.spaces) }) + '</span>' : '') + '<span class="badge">' + esc(I.name(l.area)) + '</span></div>' +
+      nameHtml(l.name, 'h4') + '<dl class="facts">' +
+      fact(T('c.open'), esc(I.auto(l.hours))) +
+      fact(T('pk.fee'), fee ? esc(fee) : esc(I.auto(l.feeLabel))) +
+      fact(T('pk.pay'), l.pay && l.pay !== '-' ? esc(I.auto(l.pay)) : '') +
+      fact(T('pk.height'), esc(I.auto(l.height))) +
+      fact(T('pk.ev'), esc(T('pk.evEntry', { v: I.auto(l.evEntry) }) + ' · ' + T('pk.evCharger', { v: I.auto(l.evCharger) }))) +
+      fact(T('pk.near'), ko() ? esc(l.near.join(' · ')) : esc(l.near.map(function (n) { return I.tx(n) || I.auto(n); }).join(' · '))) +
+      fact(T('c.addr'), '<span lang="ko">' + esc(l.addr) + '</span>') +
+      '</dl>' + (pros ? '<ul class="pros">' + pros + '</ul>' : '') + (note ? '<p class="note">' + esc(note) + '</p>' : '') + (l.approx ? '<p class="note">' + T('c.approx') + '</p>' : '') +
+      '<div class="card-links"><a href="https://map.kakao.com/link/to/' + encodeURIComponent(l.name) + ',' + l.lat + ',' + l.lng + '" target="_blank" rel="noopener">' + T('c.kakao') + ' ' + T('c.route') + '</a>' +
+      '<a href="https://map.naver.com/p/search/' + encodeURIComponent('경주 ' + l.name) + '" target="_blank" rel="noopener">' + T('c.naver') + '</a>' +
+      '<a href="https://www.google.com/maps/dir/?api=1&destination=' + l.lat + ',' + l.lng + '" target="_blank" rel="noopener">' + T('c.google') + ' ' + T('c.route') + '</a>' +
+      '<span class="tiny">' + T('c.src') + ': ' + esc(srcText(l.src)) + ' · ' + esc(l.upd) + '</span></div></article>';
+  }
+  function pageParking() {
+    var K = GJ.parking;
+    var st = { area: 'all', kind: 'all' };
+    var areas = [{ id: 'all', label: T('c.all') }].concat(K.areas.map(function (a) { return { id: a, label: I.name(a) }; }));
+    var kinds = [{ id: 'all', label: T('c.all') }, { id: 'free', label: T('c.free') }, { id: 'paid', label: T('c.paid') }];
+    var map, markers = {};
+    var html = pageHero(T('pk.title'), T('pk.lead'), null, T('pk.count', { n: K.lots.length }) + ' · ' + T('c.asOf', { d: K.updated })) +
+      '<section class="sec" id="map"><div class="wrap-wide">' +
+      '<div class="filter"><span class="filter-label">' + T('pk.area') + '</span>' + chipsHtml(areas, 'all', 'parea') + '</div>' +
+      '<div class="filter"><span class="filter-label">' + T('pk.kind') + '</span>' + chipsHtml(kinds, 'all', 'pkind') + '</div>' +
+      '<div class="split"><div class="list" id="lot-list"></div><div class="map" id="lot-map" role="application" aria-label="' + T('pk.title') + '"></div></div></div></section>' +
+      '<section class="sec alt" id="rules"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('pk.common') + '</h2><p>' + Lx(K.common.baseFee) + '</p></div><div class="grid c3">' +
+      '<div class="card"><h3 class="h4">' + T('pk.disc50') + '</h3><div class="badges" style="margin-top:14px">' + K.common.discount50.map(function (s) { return '<span class="badge">' + Lx(s) + '</span>'; }).join('') + '</div></div>' +
+      '<div class="card"><h3 class="h4">' + T('pk.height') + '</h3><p class="card-feat">' + Lx(K.common.height) + '</p></div>' +
+      '<div class="card"><h3 class="h4">' + T('pk.ev') + '</h3><p class="card-feat">' + Lx(K.common.ev) + '</p></div></div>' +
+      '<div class="sec-head" style="margin-top:36px;margin-bottom:14px"><h3 class="h3">' + T('pk.freeSites') + '</h3></div><div class="badges">' +
+      K.freeAtSites.map(function (f) { return '<span class="badge ok">' + esc(I.name(f.name)) + ' · ' + esc(I.auto(f.detail)) + '</span>'; }).join('') + '</div>' +
+      '<div class="card-links">' + K.common.sources.map(function (s) { return '<a href="' + s.url + '" target="_blank" rel="noopener">' + Lx(s.label) + '</a>'; }).join('') + '</div></div></section>';
+    function visible() {
+      return K.lots.filter(function (l) { return (st.area === 'all' || l.area === st.area) && (st.kind === 'all' || (st.kind === 'free') === !l.paid); });
+    }
+    function select(id, fromMap) {
+      $$('.lot', $('#lot-list')).forEach(function (c) { c.classList.toggle('active', c.dataset.lot === id); });
+      var m = markers[id];
+      if (m && map) { if (!fromMap) map.flyTo(m.getLatLng(), 16, { duration: .6 }); m.openPopup(); }
+      if (fromMap) { var el = $('.lot[data-lot="' + id + '"]'); if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    }
+    function draw() {
+      var lots = visible();
+      $('#lot-list').innerHTML = lots.length ? lots.map(lotCard).join('') : '<p class="empty">' + T('st.none') + '</p>';
+      $$('.lot', $('#lot-list')).forEach(function (c) {
+        c.addEventListener('click', function (e) { if (e.target.closest('a')) return; select(c.dataset.lot); });
+        c.addEventListener('keydown', function (e) { if (e.key === 'Enter') select(c.dataset.lot); });
+      });
+      if (!map) return;
+      Object.keys(markers).forEach(function (k) { map.removeLayer(markers[k]); }); markers = {};
+      var pts = [];
+      lots.forEach(function (l) {
+        var icon = L_.divIcon({ className: '', html: '<div class="pin ' + (l.paid ? 'paid' : 'free') + '"><span>P</span></div>', iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
+        var m = L_.marker([l.lat, l.lng], { icon: icon, title: l.name }).addTo(map);
+        m.bindPopup('<b>' + esc(I.name(l.name)) + '</b>' + esc(I.auto(l.feeLabel)) + '<br>' + esc(I.auto(l.hours)));
+        m.on('click', function () { select(l.id, true); });
+        markers[l.id] = m; pts.push([l.lat, l.lng]);
+      });
+      if (pts.length) map.fitBounds(pts, { padding: [36, 36], maxZoom: 15, animate: false });
+    }
+    var L_ = window.L;
+    return {
+      html: html,
+      lnav: { title: T('pk.title'), href: '#/parking', links: [['#map', T('c.all')], ['#rules', T('pk.common')]] },
+      mount: function (root) {
+        if (L_) {
+          map = L_.map('lot-map', { scrollWheelZoom: false, zoomControl: true }).setView([35.8375, 129.2125], 14);
+          var tiles = L_.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+          var tileFail = 0, tileOk = 0, mapEl = $('#lot-map');
+          tiles.on('tileload', function () { tileOk++; });
+          tiles.on('tileerror', function () {
+            tileFail++;
+            // 배경 타일이 하나도 안 뜨고 여러 번 실패하면(접속 차단 등) 안내 문구를 붙입니다. 마커와 길찾기 링크는 그대로 동작합니다.
+            if (tileFail >= 4 && !tileOk && mapEl && !mapEl.querySelector('.map-note')) {
+              var n = document.createElement('div'); n.className = 'map-note'; n.textContent = T('pk.noTiles');
+              mapEl.appendChild(n);
+            }
+          });
+          currentMap = map;
+        } else { $('#lot-map').innerHTML = '<p class="empty">Map unavailable</p>'; }
+        draw();
+        bindChips(root, 'parea', function (id) { st.area = id; draw(); });
+        bindChips(root, 'pkind', function (id) { st.kind = id; draw(); });
+      }
+    };
+  }
+
+  /* ═════════ 페이지: 코스 ═════════ */
+  function pageCourses(q) {
+    var C = GJ.courses;
+    var active = q.id && C.plans.some(function (p) { return p.id === q.id; }) ? q.id : 'c1';
+    var chipItems = C.plans.map(function (p) { return { id: p.id, label: L(p.label) }; });
+    var html = pageHero(T('co.title'), T('co.lead'), 'tumuli', T('c.asOf', { d: C.updated })) +
+      '<section class="sec" id="plan"><div class="wrap-wide">' + chipsHtml(chipItems, active, 'plan') + '<div id="plan-body" style="margin-top:8px"></div></div></section>' +
+      '<section class="sec alt" id="basics"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('co.basics') + '</h2></div><ul class="bullets">' + C.basics.map(function (b) { return '<li>' + Lx(b) + '</li>'; }).join('') + '</ul></div></section>';
+    function body(id) {
+      var p = C.plans.filter(function (x) { return x.id === id; })[0];
+      $('#plan-body').innerHTML = '<div class="plan"><p class="eyebrow">' + esc(L(p.label)) + '</p><h2 class="h2">' + Lx(p.title) + '</h2>' +
+        '<div class="plan-meta"><div><span>' + T('co.who') + '</span>' + Lx(p.who) + '</div><div><span>' + T('co.budget') + '</span>' + Lx(p.budget) + '</div><div><span>' + T('co.stayArea') + '</span>' + Lx(p.stay) + '</div></div>' +
+        '<div class="days">' + p.days.map(function (d) {
+          return '<div class="day"><h3 class="h4">' + Lx(d.title) + '</h3>' + d.stops.map(function (s) {
+            var href = refLink(s.ref);
+            var nm = Lx(s.name);
+            return '<div class="stop"><span class="t">' + esc(L(s.t)) + '</span><div><b>' + (href ? '<a href="' + href + '">' + nm + '</a>' : nm) + '</b>' + (s.note ? '<p>' + Lx(s.note) + '</p>' : '') + '</div></div>';
+          }).join('') + '</div>';
+        }).join('') + '</div>' +
+        (p.tips ? '<div class="sec-head" style="margin-top:28px;margin-bottom:12px"><h3 class="h4">' + T('co.tips') + '</h3></div><ul class="bullets">' + p.tips.map(function (t) { return '<li>' + Lx(t) + '</li>'; }).join('') + '</ul>' : '') +
+        '</div>';
+    }
+    return {
+      html: html,
+      lnav: { title: T('co.title'), href: '#/courses', links: [['#plan', T('nav.courses')], ['#basics', T('co.basics')]] },
+      mount: function (root) { body(active); bindChips(root, 'plan', body); }
+    };
+  }
+
+  /* ═════════ 페이지: 조사 기준 ═════════ */
+  function pageAbout() {
+    var srcs = [
+      ['경주시시설관리공단 — 공영주차장·사적지 운영 안내', 'https://www.gjfmc.or.kr/'],
+      ['경주문화관광 — 입장료, 축제, 포토스팟, 꽃달력', 'https://www.gyeongju.go.kr/tour/index.do'],
+      ['경주월드 공식 누리집 — 요금·운영시간·교통', 'https://www.gjw.co.kr/'],
+      ['경주APEC기념공원 공식 누리집 — 이용 요금', 'http://www.cultureexpo.or.kr/'],
+      ['카카오맵 — 장소 정보, 평점, 길찾기 랭킹', 'https://map.kakao.com/'],
+      ['구글 지도 — 평점·리뷰 수', 'https://www.google.com/maps'],
+      ['여기어때 · 아고다 · 에어비앤비 · 삼삼엠투 — 숙소 평점·가격', 'https://www.yeogi.com/'],
+      ['유튜브 — 방송·먹방 영상 제목과 설명', 'https://www.youtube.com/'],
+      ['경북매일 · 쿠키뉴스 · 뉴시스 · 문화일보 등 2026년 보도', 'https://kbmaeil.com/']
+    ];
+    var html = pageHero(T('ab.title'), T('ab.lead'), null, T('c.asOf', { d: DATA_DATE })) +
+      '<section class="sec"><div class="wrap"><div class="prose"><h2 class="h3">' + T('ab.rank.t') + '</h2><p>' + T('ab.rank.1') + '</p><p>' + T('ab.rank.2') + '</p><p>' + T('ab.rank.3') + '</p>' +
+      '<h2 class="h3">' + T('ab.src.t') + '</h2><ul class="bullets">' + srcs.map(function (s) { return '<li><a href="' + s[1] + '" target="_blank" rel="noopener">' + Lx(s[0]) + '</a></li>'; }).join('') + '</ul>' +
+      '<h2 class="h3">' + T('ab.limit.t') + '</h2><ul class="bullets"><li>' + T('ab.limit.1') + '</li><li>' + T('ab.limit.2') + '</li><li>' + T('ab.limit.3') + '</li><li>' + T('ab.limit.4') + '</li></ul>' +
+      '<h2 class="h3" id="credits">' + T('ab.photo.t') + '</h2><ul class="bullets">' + Object.keys(PHOTOS).map(function (k) {
+        var ph = PHOTOS[k]; var file = decodeURIComponent(ph.p.split('/').pop());
+        return '<li><a href="https://commons.wikimedia.org/wiki/File:' + ph.p.split('/').pop() + '" target="_blank" rel="noopener">' + esc(file.replace(/_/g, ' ')) + '</a> — ' + esc(ph.by) + ', ' + esc(ph.lic) + '</li>';
+      }).join('') + '</ul></div></div></section>';
+    return { html: html, lnav: { title: T('ab.title'), href: '#/about', links: [] } };
+  }
+
+  /* ───────── 내비·푸터 ───────── */
+  var NAV = [['courses', '#/courses'], ['stays', '#/stays'], ['hw', '#/hwangridan'], ['photo', '#/photo'], ['sights', '#/sights'], ['food', '#/food'], ['events', '#/events'], ['world', '#/world'], ['parking', '#/parking']];
+  var ICON = {
+    brand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 18c3-9 15-9 18 0"/><circle cx="12" cy="6.5" r="2" fill="currentColor" stroke="none"/></svg>',
+    globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>',
+    menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+  };
+  function langButtons(cls) {
+    return I.LANGS.map(function (l) { return '<button data-lang="' + l + '" class="' + (cls || '') + '" ' + (cls ? 'aria-current="' + (l === I.lang) + '"' : 'role="menuitemradio" aria-checked="' + (l === I.lang) + '"') + '>' + I.LABEL[l] + '</button>'; }).join('');
+  }
+  function renderNav(route) {
+    var g = $('#gnav');
+    g.innerHTML = '<div class="gnav-in"><a class="brand" href="#/" aria-label="' + T('brand') + '">' + ICON.brand + '<span>' + T('brand') + '</span></a>' +
+      '<nav class="gnav-links" aria-label="' + T('nav.menu') + '">' + NAV.map(function (n) { return '<a href="' + n[1] + '"' + (route === n[1].slice(2) ? ' aria-current="page"' : '') + '>' + T('nav.' + n[0]) + '</a>'; }).join('') + '</nav>' +
+      '<div class="gnav-tools"><button class="icon-btn lang-btn" id="lang-btn" aria-haspopup="true" aria-expanded="false" aria-label="' + T('nav.lang') + '">' + ICON.globe + '<span class="lang-label">' + I.LABEL[I.lang] + '</span></button>' +
+      '<button class="icon-btn menu-btn" id="menu-btn" aria-label="' + T('nav.menu') + '">' + ICON.menu + '</button></div></div>' +
+      '<div class="lang-menu" id="lang-menu" role="menu" hidden>' + langButtons() + '</div>';
+    $('#lang-btn').addEventListener('click', function (e) {
+      e.stopPropagation();
+      var m = $('#lang-menu'); m.hidden = !m.hidden; this.setAttribute('aria-expanded', String(!m.hidden));
+    });
+    $('#menu-btn').addEventListener('click', openSheet);
+    $$('[data-lang]', g).forEach(function (b) { b.addEventListener('click', function () { setLang(b.dataset.lang); }); });
+    $('.skip').textContent = T('nav.skip');
+    document.title = T('brand') + ' — ' + NAV.map(function (n) { return T('nav.' + n[0]); }).slice(0, 5).join(' · ');
+  }
+  function openSheet() {
+    var s = document.createElement('div');
+    s.className = 'sheet'; s.id = 'sheet'; s.setAttribute('role', 'dialog'); s.setAttribute('aria-modal', 'true'); s.setAttribute('aria-label', T('nav.menu'));
+    s.innerHTML = '<button class="icon-btn sheet-close" aria-label="' + T('nav.close') + '">' + ICON.close + '</button><nav>' +
+      NAV.map(function (n) { return '<a href="' + n[1] + '">' + T('nav.' + n[0]) + '</a>'; }).join('') + '<a href="#/about">' + T('nav.about') + '</a></nav>' +
+      '<div class="sheet-langs">' + I.LANGS.map(function (l) { return '<button class="chip" data-lang="' + l + '" aria-pressed="' + (l === I.lang) + '">' + I.LABEL[l] + '</button>'; }).join('') + '</div>';
+    document.body.appendChild(s);
+    document.body.style.overflow = 'hidden';
+    function close() { s.remove(); document.body.style.overflow = ''; }
+    $('.sheet-close', s).addEventListener('click', close);
+    $$('a', s).forEach(function (a) { a.addEventListener('click', close); });
+    $$('[data-lang]', s).forEach(function (b) { b.addEventListener('click', function () { close(); setLang(b.dataset.lang); }); });
+    s.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    $('.sheet-close', s).focus();
+  }
+  function renderFoot() {
+    $('#foot').innerHTML = '<div class="wrap"><p>' + T('foot.note') + '</p>' +
+      '<p>' + T('foot.data', { d: DATA_DATE }) + '</p>' +
+      '<p>' + T('foot.photo') + ' · <a href="#/about">' + T('foot.credits') + '</a></p>' +
+      '<div class="foot-nav">' + NAV.map(function (n) { return '<a href="' + n[1] + '">' + T('nav.' + n[0]) + '</a>'; }).join('') + '<a href="#/about">' + T('nav.about') + '</a></div>' +
+      '<div class="foot-langs">' + langButtons('fl') + '</div>' +
+      '<p>' + T('foot.indep') + '</p></div>';
+    $$('#foot [data-lang]').forEach(function (b) { b.addEventListener('click', function () { setLang(b.dataset.lang); }); });
+  }
+  function renderLnav(l) {
+    var el = $('#lnav');
+    if (!l) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.innerHTML = '<div class="lnav-in"><a class="lnav-title" href="' + l.href + '">' + esc(l.title) + '</a><div class="lnav-links">' +
+      l.links.map(function (x) { return '<a href="' + x[0] + '" data-anchor="' + x[0] + '">' + esc(x[1]) + '</a>'; }).join('') + '</div></div>';
+    $$('[data-anchor]', el).forEach(function (a) {
+      a.addEventListener('click', function (e) { e.preventDefault(); var t = $(a.dataset.anchor); if (t) t.scrollIntoView({ behavior: 'smooth' }); });
+    });
+  }
+
+  /* ───────── 라우터 ───────── */
+  var ROUTES = { '': pageHome, courses: pageCourses, stays: pageStays, hwangridan: pageHw, photo: pagePhoto, sights: pageSights, food: pageFood, events: pageEvents, world: pageWorld, parking: pageParking, about: pageAbout };
+  var currentMap = null;
+  function parseHash() {
+    var h = location.hash.replace(/^#\/?/, '');
+    var parts = h.split('?');
+    var q = {};
+    (parts[1] || '').split('&').forEach(function (kv) { if (!kv) return; var p = kv.split('='); q[decodeURIComponent(p[0])] = decodeURIComponent(p[1] || ''); });
+    return { route: parts[0] || '', q: q };
+  }
+  function render(keepScroll) {
+    var r = parseHash();
+    var fn = ROUTES[r.route] || pageHome;
+    if (currentMap) {
+      // 이동·확대 애니메이션이 끝나기 전에 지도를 없애면 Leaflet이 뒤늦게 오류를 내므로 먼저 멈춥니다.
+      // (_animatingZoom은 Leaflet 내부 값: 확대 전환이 끝났다고 표시해 0.25초 뒤의 후처리를 건너뛰게 합니다.)
+      try { currentMap.stop(); currentMap._animatingZoom = false; currentMap.remove(); } catch (e) { /* 이미 정리된 지도 */ }
+      currentMap = null;
+    }
+    var page = fn(r.q);
+    var app = $('#app');
+    app.innerHTML = page.html;
+    renderNav(r.route);
+    renderLnav(page.lnav);
+    renderFoot();
+    if (page.mount) page.mount(app);
+    if (!keepScroll) window.scrollTo(0, 0);
+  }
+  function setLang(l) {
+    I.set(l);
+    I.load(l, function () { if (I.lang === l) render(true); });
+  }
+
+  document.addEventListener('click', function (e) {
+    var m = $('#lang-menu');
+    if (m && !m.hidden && !e.target.closest('#lang-menu')) { m.hidden = true; var b = $('#lang-btn'); if (b) b.setAttribute('aria-expanded', 'false'); }
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { var m = $('#lang-menu'); if (m) m.hidden = true; } });
+  window.addEventListener('hashchange', function () { render(false); });
+  var skip = $('.skip');
+  if (skip) skip.addEventListener('click', function (e) { e.preventDefault(); $('#app').focus(); });
+
+  I.set(I.detect());
+  I.load(I.lang, function () { render(false); });
+})();

@@ -84,6 +84,9 @@ const PK = GJ.parking;
 })();
 const C = GJ.courses;
 arr('courses', C.basics);
+// 차트에 쓰는 이름: 권역·대표 장소(코스), 놀이기구(경주월드)
+(C.zones || []).forEach(z => { name('courses', z.name); (z.spots || []).forEach(s => name('courses', s)); });
+K.rides.forEach(r => name('world', r.name));
 C.plans.forEach(p => { const g = 'courses'; full(g, p.label); full(g, p.title); full(g, p.who); full(g, p.budget); full(g, p.stay); p.days.forEach(d => { full(g, d.title); d.stops.forEach(s => { full(g, s.t); full(g, s.name); full(g, s.note); }); }); arr(g, p.tips); });
 // 조사 기준 페이지의 출처 목록 (app.js 안에 있는 문구)
 ['경주시시설관리공단 — 공영주차장·사적지 운영 안내', '경주문화관광 — 입장료, 축제, 포토스팟, 꽃달력', '경주월드 공식 누리집 — 요금·운영시간·교통', '경주APEC기념공원 공식 누리집 — 이용 요금', '카카오맵 — 장소 정보, 평점, 길찾기 랭킹', '구글 지도 — 평점·리뷰 수', '여기어때 · 아고다 · 에어비앤비 · 삼삼엠투 — 숙소 평점·가격', '유튜브 — 방송·먹방 영상 제목과 설명', '경북매일 · 쿠키뉴스 · 뉴시스 · 문화일보 등 2026년 보도'].forEach(s => full('courses', s));

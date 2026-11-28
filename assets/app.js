@@ -1,7 +1,7 @@
 /* 경주 가이드 — 화면 로직 (해시 라우터 + 렌더러) */
 (function () {
   'use strict';
-  var GJ = window.GJ, I = GJ.i18n;
+  var GJ = window.GJ, I = GJ.i18n, CH = GJ.charts, MO = GJ.motion;
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
   var T = function (k, v) { return I.ui(k, v); };
@@ -10,6 +10,13 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; });
   }
   var DATA_DATE = '2026-11-28';
+  var QUIET = false;                 // 언어만 바꿔 다시 그릴 때는 등장 효과를 생략
+  function mo(el) { MO.scan(el, { instant: QUIET }); }
+  /* 카운트업이 되는 금액 표기 */
+  function wonCount(n) {
+    var t = I.won(n), m = /^(\D*)[\d,]+(\D*)$/.exec(t) || [];
+    return '<span data-count="' + n + '" data-pre="' + esc(m[1] || '') + '" data-suf="' + esc(m[2] || '') + '">' + t + '</span>';
+  }
 
   /* ───────── 사진 (Wikimedia Commons) ───────── */
   var PHOTOS = {
@@ -62,7 +69,9 @@
     var quality = q.length ? clamp(avg(q)) : 3.9;
     var vol = (k ? k[1] : 0) + (g ? g[1] : 0) + (p.blog || 0) * 0.5;
     var buzz = Math.min(1, Math.log(1 + vol) / Math.LN10 / 3.7);
-    p._score = Math.round((quality / 5 * 70 + buzz * 30) * 10) / 10;
+    p._q = quality / 5 * 70;           // 품질 70점
+    p._b = buzz * 30;                  // 화제성 30점
+    p._score = Math.round((p._q + p._b) * 10) / 10;
     return p._score;
   }
   var STAY_CFG = { yg: [2, 4.5, 80], ag: [2, 4.3, 80], g: [1, 4.1, 100], k: [1, 3.8, 30], ab: [1, 4.8, 30] };
@@ -75,7 +84,9 @@
     });
     var quality = q.length ? clamp(avg(q)) : 4.0;
     var buzz = Math.min(1, Math.log(1 + vol) / Math.LN10 / 4.2);
-    s._score = Math.round((quality / 5 * 70 + buzz * 30) * 10) / 10;
+    s._q = quality / 5 * 70;
+    s._b = buzz * 30;
+    s._score = Math.round((s._q + s._b) * 10) / 10;
     return s._score;
   }
   function byScore(list, fn) { return list.slice().sort(function (a, b) { return fn(b) - fn(a); }); }
@@ -176,7 +187,7 @@
     var sub = ko() ? [p.sub, p.area && opt.area ? p.area : ''].filter(Boolean).join(' · ') : (opt.catLabel || '') + (p.area && opt.area ? ' · ' + I.name(p.area) : '');
     return '<article class="card" data-id="' + (p.kid || p.id) + '">' +
       '<div class="card-top">' + (rank ? '<div class="rank">' + rank + '</div>' : '<div></div>') +
-      '<div class="score"><b>' + sc.toFixed(1) + '</b><span>' + T('c.score') + '</span></div></div>' +
+      CH.ring(sc, p._q, p._b) + '</div>' +
       nameHtml(p.name) +
       (sub ? '<p class="card-sub">' + esc(sub) + '</p>' : '') +
       '<p class="card-feat">' + txt(p.feat) + '</p>' +
@@ -223,6 +234,7 @@
         var wrap = b.parentElement.previousElementSibling;
         var open = wrap.hidden;
         wrap.hidden = !open;
+        if (open) mo(wrap);
         b.setAttribute('aria-expanded', String(open));
         b.textContent = open ? T('c.showLess') : T('c.showMore', { n: b.dataset.n });
       });
@@ -274,28 +286,32 @@
       '<h2 class="h2">' + T('home.' + key + '.t') + '</h2><p>' + T('home.' + key + '.d') + '</p>' +
       '<div class="btn-row"><a class="btn sm' + (photoKey || cls === 'dark' ? ' light' : '') + '" href="' + href + '">' + cta + '</a></div>' + (extra || '') + '</section>';
   }
+  function art(html) { return html ? '<div class="tile-art">' + html + '</div>' : ''; }
   function pageHome() {
-    var hwN = GJ.hwangridan.categories.reduce(function (a, c) { return a + c.items.length; }, 0);
-    var freeLots = GJ.parking.lots.filter(function (l) { return !l.paid; }).length;
+    var cnt = function (n) { return '<span data-count="' + n + '">' + I.num(n) + '</span>'; };
     var html = '<section class="hero">' + imgTag('donggung', 1920, true) +
       '<div><p class="eyebrow">' + T('home.eyebrow') + '</p><h1 class="display">' + T('home.title') + '</h1>' +
       '<p class="lead">' + T('home.lead') + '</p>' +
       '<div class="btn-row"><a class="btn light" href="#/courses">' + T('home.cta1') + '</a><a class="btn ghost light" href="#/hwangridan">' + T('home.cta2') + '</a></div></div>' +
-      '<p class="hero-facts"><span><b>' + T('home.fact1', { n: countPlaces() }) + '</b></span><span><b>' + T('home.fact2', { n: GJ.parking.lots.length }) + '</b></span><span>' + T('home.fact3', { d: DATA_DATE }) + '</span></p></section>';
+      '<p class="hero-facts"><span><b>' + T('home.fact1', { n: cnt(countPlaces()) }) + '</b></span><span><b>' + T('home.fact2', { n: cnt(GJ.parking.lots.length) }) + '</b></span><span>' + T('home.fact3', { d: DATA_DATE }) + '</span></p></section>';
+
+    // 경주의 하루: 1박 2일 코스 첫날을 스크롤 장면으로
+    html += CH.story({ link: refLink, photo: photo });
 
     html += '<div class="tiles">' +
       '<section class="tile wide photo">' + imgTag('hwangnidan', 1920) + '<h2 class="h1">' + T('home.hw.t') + '</h2><p>' + T('home.hw.d') + '</p>' +
       '<div class="btn-row"><a class="btn light" href="#/hwangridan">' + T('home.hw.c1') + '</a><a class="btn ghost light" href="#/parking">' + T('home.hw.c2') + '</a></div></section></div>';
 
+    // 타일 아래 그림은 모두 data/*.js 값으로 그립니다 (assets/charts.js)
     html += '<div class="tiles two">' +
-      tile('stays', '#/stays', T('home.stays.c'), '', null, '<div class="tile-stats"><div><b>' + GJ.stays.items.length + '</b><span>' + T('home.stays.s1') + '</span></div><div><b>6</b><span>' + T('home.stays.s2') + '</span></div><div><b>4×3</b><span>' + T('st.who') + ' × ' + T('st.tier') + '</span></div></div>') +
-      tile('food', '#/food', T('home.food.c'), 'dark', null, '<div class="tile-stats"><div><b>' + GJ.food.categories.length + '</b><span>' + T('home.food.s1') + '</span></div><div><b>' + Object.keys(PLACES).length + '</b><span>' + T('home.food.s2') + '</span></div><div><b>' + GJ.media.videos.length + '</b><span>' + T('home.food.s3') + '</span></div></div>') +
-      tile('photo', '#/photo', T('home.photo.c'), '', 'woljeong') +
+      tile('stays', '#/stays', T('home.stays.c'), '', null, art(CH.stayPrices(true))) +
+      tile('food', '#/food', T('home.food.c'), 'dark', null, art(CH.formula())) +
+      tile('photo', '#/photo', T('home.photo.c'), '', null, art(CH.bloom(true))) +
       tile('sights', '#/sights', T('home.sights.c'), '', 'bulguksa') +
       tile('events', '#/events', T('home.events.c'), '', 'lanterns') +
       tile('world', '#/world', T('home.world.c'), '', 'draken') +
-      tile('parking', '#/parking', T('home.parking.c'), '', null, '<div class="tile-stats"><div><b>' + GJ.parking.lots.length + '</b><span>' + T('nav.parking') + '</span></div><div><b>' + freeLots + '</b><span>' + T('c.free') + '</span></div><div><b>894</b><span>' + T('home.parking.s3') + '</span></div></div>') +
-      tile('courses', '#/courses', T('home.courses.c'), 'dark', null, '<div class="tile-stats"><div><b>1–4</b><span>' + T('home.courses.s1') + '</span></div><div><b>30+</b><span>' + T('home.courses.s2') + '</span></div><div><b>' + GJ.courses.plans.length + '</b><span>' + T('nav.courses') + '</span></div></div>') +
+      tile('parking', '#/parking', T('home.parking.c'), '', null, art(CH.parkingMix())) +
+      tile('courses', '#/courses', T('home.courses.c'), 'dark', null, art(CH.zones(true))) +
       '</div>';
 
     html += '<section class="sec"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('home.news.t') + '</h2></div><div class="callout">' +
@@ -315,7 +331,7 @@
     var spot = q.id && PLACES[q.id] ? '<section class="sec alt" style="padding-bottom:0"><div class="wrap"><div class="grid c2">' + placeCard(PLACES[q.id], 0, { catLabel: L(hwCat(PLACES[q.id]._hw).label) }) + '</div></div></section>' : '';
     var html = pageHero(T('hw.title'), Lx(GJ.hwangridan.intro), 'hwangnidan2', T('hw.count', { n: total }) + ' · ' + T('c.asOf', { d: GJ.hwangridan.updated })) + spot +
       '<section class="sec" id="rank"><div class="wrap-wide"><div class="sec-head row"><div><h2 class="h2">' + T('hw.cat') + '</h2></div><a class="go sm" href="#/about">' + T('c.rankBasis') + '</a></div>' +
-      chipsHtml(chipItems, active, 'cat') + '<div id="hw-body"></div></div></section>' +
+      chipsHtml(chipItems, active, 'cat') + CH.ringLegend() + '<div id="hw-body"></div></div></section>' +
       '<section class="sec alt" id="park"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('hw.park') + '</h2><p>' + Lx(GJ.hwangridan.parkingTip) + '</p></div><a class="btn" href="#/parking">' + T('home.parking.c') + '</a></div></section>';
     function body(id) {
       var c = hwCat(id);
@@ -323,6 +339,7 @@
       $('#hw-body').innerHTML = '<p class="muted small" style="margin:6px 0 18px">' + Lx(c.note) + '</p>' +
         rankBlock(c.items, 3, { catLabel: L(c.label) }) + (vids ? '<div class="media" style="max-width:640px;margin-top:22px">' + vids + '</div>' : '');
       bindMore($('#hw-body'));
+      mo($('#hw-body'));
     }
     return {
       html: html,
@@ -345,7 +362,7 @@
     var chipItems = cats.map(function (c) { return { id: c.id, label: L(c.label) }; });
     var spot = q.id && PLACES[q.id] ? '<section class="sec alt" style="padding-bottom:0"><div class="wrap"><div class="grid c2">' + placeCard(PLACES[q.id], 0, { area: true }) + '</div></div></section>' : '';
     var html = pageHero(T('fo.title'), T('fo.lead'), null, T('c.unit.place', { n: all.length }) + ' · ' + T('c.asOf', { d: GJ.food.updated })) + spot +
-      '<section class="sec" id="top5"><div class="wrap-wide"><div class="sec-head row"><h2 class="h2">' + T('fo.top5') + '</h2><a class="go sm" href="#/about">' + T('c.rankBasis') + '</a></div>' +
+      '<section class="sec" id="top5"><div class="wrap-wide"><div class="sec-head row"><h2 class="h2">' + T('fo.top5') + '</h2><a class="go sm" href="#/about">' + T('c.rankBasis') + '</a></div>' + CH.ringLegend() +
       '<div class="grid c3">' + top5.slice(0, 3).map(function (p, i) { return placeCard(p, i + 1, { area: true }); }).join('') + '</div>' +
       '<div class="more-wrap">' + top5.slice(3).map(function (p, i) { return placeRow(p, i + 4); }).join('') + '</div></div></section>' +
       '<section class="sec alt" id="cat"><div class="wrap-wide"><div class="sec-head"><h2 class="h2">' + T('fo.byCat') + '</h2></div>' +
@@ -360,6 +377,7 @@
       $('#food-body').innerHTML = '<p class="muted small" style="margin:6px 0 18px">' + Lx(c.note) + (localOnly ? ' · ' + Lx(GJ.food.localNote) : '') + '</p>' +
         (items.length ? rankBlock(items, 3, { area: true, catLabel: L(c.label) }) : '<p class="empty">' + T('st.none') + '</p>');
       bindMore($('#food-body'));
+      mo($('#food-body'));
     }
     return {
       html: html,
@@ -388,7 +406,7 @@
       S.platforms.filter(function (p) { return p.q; }).map(function (p) { return '<a href="' + p.q + encodeURIComponent((p.id === 'nv' || p.id === 'k' ? '경주 ' : '') + s.name) + '" target="_blank" rel="noopener">' + esc(L(p.name)) + '</a>'; }).join('');
     var note = txOnly(s.note), caution = txOnly(s.caution);
     return '<article class="card" data-id="' + s.id + '">' +
-      '<div class="card-top">' + (rank ? '<div class="rank">' + rank + '</div>' : '<div></div>') + '<div class="score"><b>' + scoreStay(s).toFixed(1) + '</b><span>' + T('c.score') + '</span></div></div>' +
+      '<div class="card-top">' + (rank ? '<div class="rank">' + rank + '</div>' : '<div></div>') + CH.ring(scoreStay(s), s._q, s._b) + '</div>' +
       nameHtml(s.name) +
       '<p class="card-sub">' + esc(I.auto(s.cls)) + ' · ' + esc(I.name(s.area)) + '</p>' +
       '<p class="card-feat">' + txt(s.feat) + '</p>' +
@@ -421,7 +439,7 @@
       '<div class="filter"><span class="filter-label">' + T('st.who') + '</span>' + chipsHtml(groups, st.group, 'grp') + '</div>' +
       '<div class="filter"><span class="filter-label">' + T('st.tier') + '</span>' + chipsHtml(tiers, st.tier, 'tier') + '</div>' +
       '<div class="filter"><span class="filter-label">' + T('st.type') + '</span>' + chipsHtml(types, st.type, 'type') + '</div>' +
-      '<div id="stay-body"></div><p class="note" style="margin-top:20px">' + Lx(S.refNote) + '</p></div></section>' +
+      CH.ringLegend() + '<div id="stay-body"></div><p class="note" style="margin-top:20px">' + Lx(S.refNote) + '</p></div></section>' +
       '<section class="sec alt" id="plat"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('st.platTitle') + '</h2><p>' + T('st.platLead') + '</p></div>' +
       chipsHtml(plats, st.plat, 'plat') + '<div id="plat-body"></div>' +
       '<div class="sec-head" style="margin-top:36px;margin-bottom:14px"><h3 class="h3">' + T('st.links') + '</h3></div><div class="plat">' +
@@ -432,7 +450,7 @@
       '<div class="table-wrap"><table><thead><tr><th>' + T('st.area') + '</th><th>' + T('st.type') + '</th><th class="r">' + T('st.week') + '</th><th class="r">' + T('st.fourweeks') + '</th></tr></thead><tbody>' +
       S.ranks.m33.monthly.map(function (m) { return '<tr><th>' + esc(I.name(m.area)) + '</th><td>' + (ko() ? esc(m.name) : '<span lang="ko">' + esc(m.name) + '</span>') + '</td><td class="r">' + I.won(m.week) + '</td><td class="r">' + I.won(m.week * 4) + '</td></tr>'; }).join('') +
       '</tbody></table></div><div class="btn-row" style="margin-top:18px"><a class="btn ghost sm" href="' + S.platforms.filter(function (p) { return p.id === 'm33'; })[0].url + '" target="_blank" rel="noopener">' + T('st.open', { p: L('삼삼엠투') }) + '</a><a class="go sm" href="#/courses?id=c30">' + T('home.courses.c') + '</a></div></div></section>' +
-      '<section class="sec alt" id="types"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('st.typesTitle') + '</h2></div><div class="grid c3">' +
+      '<section class="sec alt" id="types"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('st.typesTitle') + '</h2></div>' + CH.stayPrices() + '<div class="grid c3">' +
       S.types.map(function (t) { return '<div class="card"><h3 class="h4">' + esc(L(t.label)) + '</h3><p class="card-feat">' + Lx(t.note) + '</p></div>'; }).join('') + '</div></div></section>';
     function body() {
       var items = S.items.filter(function (s) { return s.groups.indexOf(st.group) !== -1 && s.tier === st.tier && (st.type === 'all' || s.type === st.type); });
@@ -442,6 +460,7 @@
         '<div class="grid c3">' + top.map(function (s, i) { return stayCard(s, i + 1); }).join('') + '</div>' +
         (rest.length ? '<div class="more-wrap" hidden>' + rest.map(function (s, i) { return stayRow(s, i + 4); }).join('') + '</div><div class="center"><button class="btn ghost sm js-more" data-n="' + rest.length + '" aria-expanded="false">' + T('c.showMore', { n: rest.length }) + '</button></div>' : '');
       bindMore($('#stay-body'));
+      mo($('#stay-body'));
     }
     function platBody() {
       var r = S.ranks[st.plat]; var p = S.platforms.filter(function (x) { return x.id === st.plat; })[0];
@@ -451,6 +470,7 @@
             l.rows.map(function (row, i) { var d = dispName(row[0]); return '<tr><td class="r">' + (i + 1) + '</td><th>' + esc(d.main) + (d.sub ? '<div class="tiny" lang="ko">' + esc(d.sub) + '</div>' : '') + '</th><td class="r">' + row[1] + '</td><td class="r">' + row[2] + '</td></tr>'; }).join('') +
             '</tbody></table></div>';
         }).join('') + '</div><div class="btn-row" style="margin-top:16px"><a class="btn ghost sm" href="' + p.url + '" target="_blank" rel="noopener">' + T('st.open', { p: L(p.name) }) + '</a></div>';
+      mo($('#plat-body'));
     }
     return {
       html: html,
@@ -500,24 +520,34 @@
     var active = (q.id && SIGHTS[q.id]) ? SIGHTS[q.id].cat : 'heritage';
     var chipItems = A.categories.map(function (c) { return { id: c.id, label: L(c.label) }; });
     var paid = A.items.filter(function (a) { return a.fee; });
+    var maxFee = Math.max.apply(null, paid.map(function (a) { return a.fee[0] || 0; })) || 1;
     var li = function (arr) { return '<ul class="bullets">' + arr.map(function (s) { return '<li>' + Lx(s) + '</li>'; }).join('') + '</ul>'; };
     var html = pageHero(T('si.title'), T('si.lead'), 'bulguksa', T('c.unit.place', { n: A.items.length }) + ' · ' + T('c.asOf', { d: A.updated })) +
       '<section class="sec" id="disc"><div class="wrap"><div class="sec-head"><h2 class="h2">' + Lx(D.title) + '</h2><p>' + T('si.applies') + ': ' + Lx(D.sites) + '</p></div>' +
       '<div class="grid c3"><div class="card"><h3 class="h4">' + T('si.freeWho') + '</h3><div style="margin-top:12px">' + li(D.free) + '</div></div>' +
       '<div class="card"><h3 class="h4">' + T('si.cut') + '</h3><div style="margin-top:12px">' + li(D.cut) + '</div><p class="note">' + Lx(D.ages) + '</p></div>' +
-      '<div class="card"><h3 class="h4">' + T('si.freeSites') + '</h3><div class="badges" style="margin-top:14px">' + D.freeSites.map(function (s) { return '<span class="badge ok">' + esc(I.name(s)) + '</span>'; }).join('') + '</div></div></div></div></section>' +
+      '<div class="card"><h3 class="h4">' + T('si.freeSites') + '</h3><div class="badges" style="margin-top:14px">' + D.freeSites.map(function (s) { return '<span class="badge ok">' + esc(I.name(s)) + '</span>'; }).join('') + '</div></div></div>' + CH.sightMix() + '</div></section>' +
       '<section class="sec alt" id="table"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('si.table') + '</h2></div><div class="table-wrap"><table><thead><tr><th>' + T('si.th.name') + '</th><th class="r">' + T('si.th.fee') + '</th><th>' + T('c.open') + '</th><th>' + T('c.parking') + '</th></tr></thead><tbody>' +
-      paid.map(function (a) { return '<tr><th><a href="#/sights?id=' + a.id + '">' + esc(I.name(a.name)) + '</a></th><td class="r">' + a.fee.map(function (v) { return v == null ? '–' : I.num(v); }).join(' / ') + '</td><td>' + esc(L(a.hours)) + '</td><td>' + esc(L(a.parking)) + '</td></tr>'; }).join('') +
+      paid.map(function (a) { return '<tr><th><a href="#/sights?id=' + a.id + '">' + esc(I.name(a.name)) + '</a></th><td class="r">' + a.fee.map(function (v) { return v == null ? '–' : I.num(v); }).join(' / ') + CH.feeBar((a.fee[0] || 0) / maxFee) + '</td><td>' + esc(L(a.hours)) + '</td><td>' + esc(L(a.parking)) + '</td></tr>'; }).join('') +
       '</tbody></table></div></div></section>' +
       '<section class="sec" id="list"><div class="wrap-wide"><div class="sec-head"><h2 class="h2">' + T('si.list') + '</h2></div>' + chipsHtml(chipItems, active, 'scat') + '<div id="sight-body" class="grid c3"></div></div></section>';
     function body(id) {
       $('#sight-body').innerHTML = A.items.filter(function (a) { return a.cat === id; }).map(sightCard).join('');
+      mo($('#sight-body'));
     }
     return {
       html: html,
       lnav: { title: T('si.title'), href: '#/sights', links: [['#disc', T('c.discount')], ['#table', T('si.table')], ['#list', T('si.list')]] },
       mount: function (root) {
         body(active); bindChips(root, 'scat', body);
+        // 차트의 분야 줄을 누르면 아래 목록을 그 분야로 바꾸고 이동
+        $$('[data-scat-go]', root).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var chip = $('[data-scat="' + b.getAttribute('data-scat-go') + '"]', root);
+            if (chip) chip.click();
+            $('#list').scrollIntoView({ behavior: 'smooth' });
+          });
+        });
         if (q.id) setTimeout(function () { var el = $('#s-' + q.id); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('lot', 'active'); } }, 80);
       }
     };
@@ -540,10 +570,9 @@
     var active = (q.id && SPOTS[q.id]) ? SPOTS[q.id].cat : 'night';
     var chipItems = P.categories.map(function (c) { return { id: c.id, label: L(c.label) }; });
     var html = pageHero(T('ph.title'), T('ph.lead'), 'woljeong', T('c.unit.place', { n: P.items.length }) + ' · ' + T('c.asOf', { d: P.updated })) +
-      '<section class="sec" id="cal"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('ph.cal') + '</h2></div><div class="cal">' +
-      P.calendar.map(function (c) { return '<div><span>' + esc(L(c.m)) + '</span><b>' + esc(L(c.what)) + '</b>' + Lx(c.where) + '</div>'; }).join('') + '</div></div></section>' +
+      '<section class="sec" id="cal"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('ph.cal') + '</h2><p>' + T('ch.bloom.d') + '</p></div>' + CH.bloomChart() + '</div></section>' +
       '<section class="sec alt" id="list"><div class="wrap-wide"><div class="sec-head"><h2 class="h2">' + T('ph.title') + '</h2></div>' + chipsHtml(chipItems, active, 'pcat') + '<div id="spot-body" class="grid c3"></div></div></section>';
-    function body(id) { $('#spot-body').innerHTML = P.items.filter(function (s) { return s.cat === id; }).map(spotCard).join(''); }
+    function body(id) { $('#spot-body').innerHTML = P.items.filter(function (s) { return s.cat === id; }).map(spotCard).join(''); mo($('#spot-body')); }
     return {
       html: html,
       lnav: { title: T('ph.title'), href: '#/photo', links: [['#cal', T('ph.cal')], ['#list', T('ph.title')]] },
@@ -574,12 +603,32 @@
     var cats = [{ id: 'all', label: T('c.all') }].concat(E.categories.map(function (c) { return { id: c.id, label: L(c.label) }; }));
     var label = {}; E.categories.forEach(function (c) { label[c.id] = L(c.label); });
     var html = pageHero(T('ev.title'), Lx(E.note), 'lanterns', T('c.asOf', { d: E.updated })) +
-      '<section class="sec"><div class="wrap-wide">' + chipsHtml(cats, 'all', 'ecat') + '<div id="event-body" class="grid c3" style="margin-top:10px"></div></div></section>';
+      '<section class="sec" id="cal"><div class="wrap">' + CH.festivals() + '</div></section>' +
+      '<section class="sec alt" id="list"><div class="wrap-wide">' + chipsHtml(cats, 'all', 'ecat') + '<div id="event-body" class="grid c3" style="margin-top:10px"></div></div></section>';
     function body(id) {
       var items = E.items.filter(function (e) { return id === 'all' || e.cat === id; }).sort(function (a, b) { return a.month - b.month; });
       $('#event-body').innerHTML = items.map(function (e) { return eventCard(e, label[e.cat]); }).join('');
+      mo($('#event-body'));
     }
-    return { html: html, lnav: { title: T('ev.title'), href: '#/events', links: [] }, mount: function (root) { body('all'); bindChips(root, 'ecat', body); } };
+    return {
+      html: html,
+      lnav: { title: T('ev.title'), href: '#/events', links: [['#cal', T('ch.fest.t')], ['#list', T('ch.fest.list')]] },
+      mount: function (root) {
+        body('all'); bindChips(root, 'ecat', body);
+        // 달력의 줄을 누르면 해당 행사 카드로 이동 (다른 분야로 걸러져 있으면 전체로 되돌림)
+        $$('[data-ev-go]', root).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var id = b.getAttribute('data-ev-go');
+            if (!$('.card[data-id="' + id + '"]', root)) $('[data-ecat="all"]', root).click();
+            var card = $('.card[data-id="' + id + '"]', root);
+            if (!card) return;
+            $$('.card.lot.active', root).forEach(function (c) { c.classList.remove('lot', 'active'); });
+            card.classList.add('lot', 'active');
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          });
+        });
+      }
+    };
   }
 
   /* ═════════ 페이지: 경주월드 ═════════ */
@@ -589,16 +638,16 @@
     var html = '<section class="phero photo">' + imgTag('world', 1920, true) + '<div class="wrap"><h1 class="h1">' + T('wo.title') + '</h1><p class="lead">' + Lx(P.intro) + '</p>' +
       '<div class="btn-row" style="justify-content:center;margin-top:20px"><a class="btn light" href="' + P.url + '" target="_blank" rel="noopener">' + T('wo.official') + '</a></div></div></section>' +
       '<section class="sec" id="fee"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('wo.tickets') + '</h2><p>' + Lx(P.ages) + '</p></div>' +
-      '<div class="kv">' + [['c.adult', P.tickets[0].adult], ['c.teen', P.tickets[0].teen], ['c.child', P.tickets[0].child]].map(function (x) { return '<div><b>' + I.won(x[1]) + '</b><span>' + T(x[0]) + ' · ' + esc(L(P.tickets[0].name)) + '</span></div>'; }).join('') + '</div>' +
+      '<div class="kv">' + [['c.adult', P.tickets[0].adult], ['c.teen', P.tickets[0].teen], ['c.child', P.tickets[0].child]].map(function (x) { return '<div><b>' + wonCount(x[1]) + '</b><span>' + T(x[0]) + ' · ' + esc(L(P.tickets[0].name)) + '</span></div>'; }).join('') + '</div>' +
       '<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>' + T('wo.th.type') + '</th><th class="r">' + T('c.adult') + '</th><th class="r">' + T('c.teen') + '</th><th class="r">' + T('c.child') + '</th></tr></thead><tbody>' +
       P.tickets.map(function (t) { return '<tr><th>' + Lx(t.name) + '</th><td class="r">' + I.won(t.adult) + '</td><td class="r">' + I.won(t.teen) + '</td><td class="r">' + I.won(t.child) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
-      '<div class="sec-head" style="margin-top:40px"><h3 class="h3">' + T('wo.discounts') + '</h3><p>' + Lx(P.discountNote) + '</p></div>' +
+      '<div class="sec-head" style="margin-top:40px"><h3 class="h3">' + T('wo.discounts') + '</h3><p>' + Lx(P.discountNote) + '</p></div>' + CH.worldPrices() +
       '<div class="table-wrap"><table><thead><tr><th>' + T('wo.th.who') + '</th><th class="r">' + T('wo.th.price') + '</th><th>' + T('wo.th.note') + '</th></tr></thead><tbody>' +
       P.discounts.map(function (d) { return '<tr><th>' + Lx(d.who) + '</th><td class="r">' + esc(L(d.price)) + '</td><td>' + Lx(d.note) + '</td></tr>'; }).join('') + '</tbody></table></div></div></section>' +
       '<section class="sec alt" id="info"><div class="wrap"><div class="grid c2">' +
       '<div class="card"><h3 class="h4">' + T('wo.hours') + '</h3><p class="card-feat">' + Lx(P.hours.rule) + '</p><p class="note">' + Lx(P.hours.pm) + '</p><p class="note">' + Lx(P.hours.winter) + '</p><div class="card-links"><a href="' + P.hours.link + '" target="_blank" rel="noopener">' + T('wo.official') + '</a></div></div>' +
       '<div class="card"><h3 class="h4">' + T('c.parking') + '</h3><p class="card-feat">' + Lx(P.parking) + '</p><div class="card-links"><a href="#/parking">' + T('home.parking.c') + '</a></div></div>' +
-      '<div class="card"><h3 class="h4">' + T('wo.rides') + '</h3><dl class="facts">' + P.rides.map(function (r) { return fact('<span lang="ko">' + esc(r.name) + '</span>', Lx(r.desc)); }).join('') + '</dl><p class="note">' + Lx(P.ridesNote) + '</p></div>' +
+      '<div class="card"><h3 class="h4">' + T('wo.rides') + '</h3>' + CH.rideSpecs() + '<dl class="facts">' + P.rides.map(function (r) { return fact(esc(I.name(r.name)), Lx(r.desc)); }).join('') + '</dl><p class="note">' + Lx(P.ridesNote) + '</p></div>' +
       '<div class="card"><h3 class="h4">' + T('wo.transit') + '</h3><div style="margin-top:12px">' + li(P.transit) + '</div></div>' +
       '<div class="card"><h3 class="h4">' + T('wo.tips') + '</h3><div style="margin-top:12px">' + li(P.tips) + '</div></div>' +
       '<div class="card"><h3 class="h4">' + T('wo.near') + '</h3><div class="badges" style="margin-top:14px">' + W.nearby.map(function (id) { return SIGHTS[id] ? '<a class="badge" href="#/sights?id=' + id + '">' + esc(I.name(SIGHTS[id].name)) + '</a>' : ''; }).join('') + '</div></div>' +
@@ -648,7 +697,8 @@
       '<div class="filter"><span class="filter-label">' + T('pk.area') + '</span>' + chipsHtml(areas, 'all', 'parea') + '</div>' +
       '<div class="filter"><span class="filter-label">' + T('pk.kind') + '</span>' + chipsHtml(kinds, 'all', 'pkind') + '</div>' +
       '<div class="split"><div class="list" id="lot-list"></div><div class="map" id="lot-map" role="application" aria-label="' + T('pk.title') + '"></div></div></div></section>' +
-      '<section class="sec alt" id="rules"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('pk.common') + '</h2><p>' + Lx(K.common.baseFee) + '</p></div><div class="grid c3">' +
+      '<section class="sec alt" id="stats"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('ch.pk.t') + '</h2></div><figure class="chart">' + CH.parkingMix() + '</figure>' + CH.capacity(10) + '</div></section>' +
+      '<section class="sec" id="rules"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('pk.common') + '</h2><p>' + Lx(K.common.baseFee) + '</p></div><div class="grid c3">' +
       '<div class="card"><h3 class="h4">' + T('pk.disc50') + '</h3><div class="badges" style="margin-top:14px">' + K.common.discount50.map(function (s) { return '<span class="badge">' + Lx(s) + '</span>'; }).join('') + '</div></div>' +
       '<div class="card"><h3 class="h4">' + T('pk.height') + '</h3><p class="card-feat">' + Lx(K.common.height) + '</p></div>' +
       '<div class="card"><h3 class="h4">' + T('pk.ev') + '</h3><p class="card-feat">' + Lx(K.common.ev) + '</p></div></div>' +
@@ -659,6 +709,7 @@
       return K.lots.filter(function (l) { return (st.area === 'all' || l.area === st.area) && (st.kind === 'all' || (st.kind === 'free') === !l.paid); });
     }
     function select(id, fromMap) {
+      if (map && currentMap !== map) return;        // 다른 화면으로 넘어간 뒤 늦게 불린 경우(지도는 이미 정리됨)
       $$('.lot', $('#lot-list')).forEach(function (c) { c.classList.toggle('active', c.dataset.lot === id); });
       var m = markers[id];
       if (m && map) { if (!fromMap) map.flyTo(m.getLatLng(), 16, { duration: .6 }); m.openPopup(); }
@@ -667,6 +718,7 @@
     function draw() {
       var lots = visible();
       $('#lot-list').innerHTML = lots.length ? lots.map(lotCard).join('') : '<p class="empty">' + T('st.none') + '</p>';
+      mo($('#lot-list'));
       $$('.lot', $('#lot-list')).forEach(function (c) {
         c.addEventListener('click', function (e) { if (e.target.closest('a')) return; select(c.dataset.lot); });
         c.addEventListener('keydown', function (e) { if (e.key === 'Enter') select(c.dataset.lot); });
@@ -674,8 +726,8 @@
       if (!map) return;
       Object.keys(markers).forEach(function (k) { map.removeLayer(markers[k]); }); markers = {};
       var pts = [];
-      lots.forEach(function (l) {
-        var icon = L_.divIcon({ className: '', html: '<div class="pin ' + (l.paid ? 'paid' : 'free') + '"><span>P</span></div>', iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
+      lots.forEach(function (l, li) {
+        var icon = L_.divIcon({ className: '', html: '<div class="pin ' + (l.paid ? 'paid' : 'free') + '" style="--i:' + li + '"><span>P</span></div>', iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
         var m = L_.marker([l.lat, l.lng], { icon: icon, title: l.name }).addTo(map);
         m.bindPopup('<b>' + esc(I.name(l.name)) + '</b>' + esc(I.auto(l.feeLabel)) + '<br>' + esc(I.auto(l.hours)));
         m.on('click', function () { select(l.id, true); });
@@ -686,7 +738,7 @@
     var L_ = window.L;
     return {
       html: html,
-      lnav: { title: T('pk.title'), href: '#/parking', links: [['#map', T('c.all')], ['#rules', T('pk.common')]] },
+      lnav: { title: T('pk.title'), href: '#/parking', links: [['#map', T('c.all')], ['#stats', T('ch.pk.t')], ['#rules', T('pk.common')]] },
       mount: function (root) {
         if (L_) {
           map = L_.map('lot-map', { scrollWheelZoom: false, zoomControl: true }).setView([35.8375, 129.2125], 14);
@@ -706,6 +758,16 @@
         draw();
         bindChips(root, 'parea', function (id) { st.area = id; draw(); });
         bindChips(root, 'pkind', function (id) { st.kind = id; draw(); });
+        // 면수 차트의 줄을 누르면 걸러 둔 조건을 풀고 지도에서 그 주차장을 보여 줍니다.
+        $$('[data-lot-go]', root).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var id = b.getAttribute('data-lot-go');
+            if (st.area !== 'all') $('[data-parea="all"]', root).click();
+            if (st.kind !== 'all') $('[data-pkind="all"]', root).click();
+            $('#map').scrollIntoView({ behavior: 'smooth' });
+            setTimeout(function () { select(id); var el = $('.lot[data-lot="' + id + '"]', root); if (el) el.scrollIntoView({ block: 'nearest' }); }, 450);
+          });
+        });
       }
     };
   }
@@ -717,7 +779,7 @@
     var chipItems = C.plans.map(function (p) { return { id: p.id, label: L(p.label) }; });
     var html = pageHero(T('co.title'), T('co.lead'), 'tumuli', T('c.asOf', { d: C.updated })) +
       '<section class="sec" id="plan"><div class="wrap-wide">' + chipsHtml(chipItems, active, 'plan') + '<div id="plan-body" style="margin-top:8px"></div></div></section>' +
-      '<section class="sec alt" id="basics"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('co.basics') + '</h2></div><ul class="bullets">' + C.basics.map(function (b) { return '<li>' + Lx(b) + '</li>'; }).join('') + '</ul></div></section>';
+      '<section class="sec alt" id="basics"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('co.basics') + '</h2></div>' + CH.zonesChart() + CH.budget() + '<ul class="bullets">' + C.basics.map(function (b) { return '<li>' + Lx(b) + '</li>'; }).join('') + '</ul></div></section>';
     function body(id) {
       var p = C.plans.filter(function (x) { return x.id === id; })[0];
       $('#plan-body').innerHTML = '<div class="plan"><p class="eyebrow">' + esc(L(p.label)) + '</p><h2 class="h2">' + Lx(p.title) + '</h2>' +
@@ -735,7 +797,17 @@
     return {
       html: html,
       lnav: { title: T('co.title'), href: '#/courses', links: [['#plan', T('nav.courses')], ['#basics', T('co.basics')]] },
-      mount: function (root) { body(active); bindChips(root, 'plan', body); }
+      mount: function (root) {
+        body(active); bindChips(root, 'plan', body);
+        // 경비 차트의 줄을 누르면 그 일정으로 바꾸고 이동
+        $$('[data-plan-go]', root).forEach(function (b) {
+          b.addEventListener('click', function () {
+            var chip = $('[data-plan="' + b.getAttribute('data-plan-go') + '"]', root);
+            if (chip) chip.click();
+            $('#plan').scrollIntoView({ behavior: 'smooth' });
+          });
+        });
+      }
     };
   }
 
@@ -753,7 +825,7 @@
       ['경북매일 · 쿠키뉴스 · 뉴시스 · 문화일보 등 2026년 보도', 'https://kbmaeil.com/']
     ];
     var html = pageHero(T('ab.title'), T('ab.lead'), null, T('c.asOf', { d: DATA_DATE })) +
-      '<section class="sec"><div class="wrap"><div class="prose"><h2 class="h3">' + T('ab.rank.t') + '</h2><p>' + T('ab.rank.1') + '</p><p>' + T('ab.rank.2') + '</p><p>' + T('ab.rank.3') + '</p>' +
+      '<section class="sec"><div class="wrap"><div class="prose"><h2 class="h3">' + T('ab.rank.t') + '</h2><p>' + T('ab.rank.1') + '</p><p>' + T('ab.rank.2') + '</p>' + CH.formula() + '<p>' + T('ab.rank.3') + '</p>' +
       '<h2 class="h3">' + T('ab.src.t') + '</h2><ul class="bullets">' + srcs.map(function (s) { return '<li><a href="' + s[1] + '" target="_blank" rel="noopener">' + Lx(s[0]) + '</a></li>'; }).join('') + '</ul>' +
       '<h2 class="h3">' + T('ab.limit.t') + '</h2><ul class="bullets"><li>' + T('ab.limit.1') + '</li><li>' + T('ab.limit.2') + '</li><li>' + T('ab.limit.3') + '</li><li>' + T('ab.limit.4') + '</li></ul>' +
       '<h2 class="h3" id="credits">' + T('ab.photo.t') + '</h2><ul class="bullets">' + Object.keys(PHOTOS).map(function (k) {
@@ -844,6 +916,8 @@
       try { currentMap.stop(); currentMap._animatingZoom = false; currentMap.remove(); } catch (e) { /* 이미 정리된 지도 */ }
       currentMap = null;
     }
+    MO.reset();
+    QUIET = !!keepScroll;
     var page = fn(r.q);
     var app = $('#app');
     app.innerHTML = page.html;
@@ -851,7 +925,10 @@
     renderLnav(page.lnav);
     renderFoot();
     if (page.mount) page.mount(app);
-    if (!keepScroll) window.scrollTo(0, 0);
+    if (!keepScroll) window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    mo(app);
+    MO.page(app);
+    QUIET = false;
   }
   function setLang(l) {
     I.set(l);

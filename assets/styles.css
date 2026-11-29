@@ -438,3 +438,23 @@ dialog.detail[open] { animation: dtin .45s var(--ease); }
   .dt-head, .dt-lead, .dt-sec, .dt-map, .dt-badges { padding-left: 20px; padding-right: 20px; }
   .dt-photo figcaption { padding-left: 20px; padding-right: 20px; }
 }
+
+/* ───────── 코스 맞춤 (여행 기간 · 누구와 · 인원) ───────── */
+.planner { margin-bottom: 14px; }
+.planner .filter { margin-bottom: 14px; grid-template-columns: minmax(0, 1fr); }   /* 칩 줄이 화면보다 길면 가로로 넘기기 */
+.planner .chips { padding-bottom: 6px; }
+.co-hint { margin-top: 2px; }
+.plan-meta { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.plan-meta small { display: block; margin-top: 6px; font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+.co-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 1px 8px; border-radius: 980px; background: #e8f0fe; color: #174ea6; font-size: 11px; font-weight: 600; letter-spacing: 0; vertical-align: 2px; white-space: nowrap; }
+.stop .co-note { color: #174ea6; }
+.co-recs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.co-rec, .co-tips { background: #fff; border-radius: var(--r); padding: 22px; min-width: 0; }
+.co-rec .tiny { margin: 4px 0 14px; }
+.co-tips { margin-top: 12px; }
+.co-tips .h4 { margin-bottom: 12px; }
+@media (max-width: 900px) { .co-recs { grid-template-columns: 1fr; } }
+@media (max-width: 734px) {
+  .plan-meta { grid-template-columns: 1fr; }
+  .co-rec, .co-tips { padding: 20px 18px; }
+}

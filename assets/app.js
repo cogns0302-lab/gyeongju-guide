@@ -1031,32 +1031,222 @@
   }
 
   /* ═════════ 페이지: 코스 ═════════ */
+  /* 코스 맞춤: 여행 기간 + 누구와 + 인원을 고르면 경비·숙소·이동·식사 안내와 정류장 메모, 추천 숙소·식당이 바뀝니다.
+   * 경비는 data/courses.js의 '2인 약 a~b만 원'을 1인 몫으로 나눈 뒤 일행에 맞게 다시 곱한 어림값입니다. */
+  var CO_WHO = ['solo', 'couple', 'friends', 'family', 'group'];
+  var CO_N = { solo: [1, 1, 1], couple: [2, 2, 2], friends: [2, 11, 3], family: [2, 11, 4], group: [2, 11, 10] };   // [최소, 최대, 기본] · 11 = 10명 이상
+  var CO_FACTOR = { solo: 1.4, couple: 1, friends: 0.9, family: 0.8, group: 0.85 };   // 1인 경비 계수: 혼자는 방값을 나누지 못하고, 가족은 아이 요금이 낮습니다.
+  var CO_AREAS = {   // 일정별로 숙소·식당을 고를 때 먼저 보는 권역 (areaKey)
+    c1: ['area:hwangnidan', 'area:downtown'],
+    c2: ['area:hwangnidan', 'area:bomun', 'area:downtown'],
+    c3: ['area:hwangnidan', 'area:gampo', 'area:downtown'],
+    c4: ['area:hwangnidan', 'area:bomun', 'area:downtown'],
+    c30: ['area:hwangnidan', 'area:downtown']
+  };
+  // 정류장 맞춤 (stop.ref 기준). n: 바꿀 이름 · h: 바꿀 링크('' = 링크 없음) · k: 이름을 바꿔도 원래 메모 유지 · a: 덧붙일 메모
+  var CO_STOP = {
+    solo: { 'hw:meal': { a: 'co.s.soloMeal' }, bulguksa: { a: 'co.s.soloBus' }, 'hw:bar': { a: 'co.s.soloBar' } },
+    couple: { 'hw:cafe': { n: 'co.s.hanbokCafe', h: '#/hwangridan?cat=hanbok', k: 1 }, woljeonggyo: { a: 'co.s.couplePhoto' }, donggung: { a: 'co.s.coupleNight' } },
+    friends: { 'hw:cafe': { n: 'co.s.hanbokCafe', h: '#/hwangridan?cat=hanbok', k: 1 }, birdpark: { n: 'co.s.world', a: 'co.s.worldNote', h: '#/world' }, 'hw:bar': { a: 'co.s.friendsBar' } },
+    family: { 'hw:meal': { a: 'co.s.famMeal' }, 'hw:bar': { n: 'co.s.famRest', a: 'co.s.famRestNote', h: '' }, birdpark: { a: 'co.s.famBird' }, museum: { a: 'co.s.famMuseum' }, donggung: { a: 'co.s.famNight' } },
+    group: { 'hw:cafe': { n: 'co.s.grpCafe', h: '#/hwangridan?cat=cafe&id=1526605585' }, 'hw:hanbok': { a: 'co.s.grpHanbok' }, 'hw:bar': { n: 'co.s.grpBar', a: 'co.s.grpBarNote', h: '' } },
+    big5: { 'hw:meal': { a: 'co.s.grpMeal' } },                    // 5명 이상
+    big10: {                                                        // 10명 이상 (전세버스)
+      'hw:cafe': { n: 'co.s.grpCafe', h: '#/hwangridan?cat=cafe&id=1526605585' }, 'hw:bar': { n: 'co.s.grpBar', a: 'co.s.grpBarNote', h: '' },
+      daereungwon: { a: 'co.s.busDaereungwon' }, bulguksa: { a: 'co.s.busBulguksa' }, seokguram: { a: 'co.s.busSeokguram' }
+    }
+  };
+  var FOOD_CAT = {};
+  GJ.food.categories.forEach(function (c) { (c.kids || []).forEach(function (k) { FOOD_CAT[k] = c.id; }); });
+  // 고른 값은 이 화면을 다시 그려도(언어 변경) 유지하고, 다음 방문을 위해 브라우저에 저장합니다.
+  var CO = { plan: 'c1', who: 'couple', n: 2 };
+  try {
+    var coSaved = JSON.parse(localStorage.getItem('gj-course') || 'null');
+    if (coSaved && CO_N[coSaved.who]) { CO.who = coSaved.who; CO.n = +coSaved.n || 0; if (typeof coSaved.plan === 'string') CO.plan = coSaved.plan; }
+  } catch (e) { /* 저장할 수 없는 환경은 기본값으로 */ }
+  function coSave() { try { localStorage.setItem('gj-course', JSON.stringify(CO)); } catch (e) { /* 저장 불가 환경 무시 */ } }
+  function coFix() { var r = CO_N[CO.who]; CO.n = Math.max(r[0], Math.min(r[1], CO.n || r[2])); }
+  function coNLabel(n) { return n >= 11 ? T('co.n.max') : n === 1 ? T('co.n.one') : T('co.n', { n: n }); }
+  function coRange(a, b) {   // 원 → 25~40만 원 · ₩250K–₩400K · 25~40万ウォン · 25~40万韩元
+    var m = function (w) { return String(Math.round(w / 1000) / 10); };
+    if (I.lang === 'en') {
+      var k = function (w) { return w >= 1000000 ? '₩' + (Math.round(w / 10000) / 100) + 'M' : '₩' + Math.round(w / 1000) + 'K'; };
+      return k(a) + '–' + k(b);
+    }
+    return m(a) + '~' + m(b) + (I.lang === 'ja' ? '万ウォン' : I.lang === 'zh' ? '万韩元' : '만 원');
+  }
+  function coBudget(p) {
+    var m = /2인 약 (\d+)~(\d+)만/.exec(p.budget || '');
+    if (!m) return Lx(p.budget);
+    var n = Math.min(CO.n, 10), f = CO_FACTOR[CO.who] * (n >= 10 ? 0.85 : n >= 5 ? 0.92 : 1);
+    var lo = +m[1] * 5000 * f, hi = +m[2] * 5000 * f;                 // 1인 몫 (2인 금액의 절반 × 계수)
+    var plo = Math.round(lo / 5000) * 5000, phi = Math.round(hi / 5000) * 5000;
+    var U = 50000, tlo = Math.max(U, Math.floor(lo * n / U) * U), thi = Math.max(tlo + U, Math.ceil(hi * n / U) * U);   // 합계는 5만 원 단위
+    var main = n === 1 ? T('co.pl.budget1', { total: coRange(plo, phi) }) :
+      T('co.pl.budget', { n: CO.n >= 11 ? T('co.n.base10') : coNLabel(n), total: coRange(tlo, thi), per: coRange(plo, phi) });
+    return esc(main) + '<small>' + T('co.pl.budgetNote') + '</small>';
+  }
+  function coRooms(p) {
+    var n = Math.min(CO.n, 10);
+    if (p.id === 'c30') return T('co.r.month', { k: n <= 2 ? 1 : n <= 4 ? 2 : 3 });
+    if (CO.who === 'solo') return T('co.r.solo');
+    if (n === 2) return T(CO.who === 'couple' ? 'co.r.couple' : 'co.r.twin');
+    if (n <= 4) return T(CO.who === 'family' ? 'co.r.fam4' : 'co.r.four');
+    if (n <= 9) return T('co.r.mid', { k: Math.ceil(n / 4) });
+    return T('co.r.big');
+  }
+  function coMove() {
+    var n = Math.min(CO.n, 10);
+    if (CO.who === 'solo') return T('co.m.solo');
+    if (n <= 4) return T('co.m.car');
+    if (n <= 9) return T('co.m.van', { k: Math.ceil(n / 8), c: Math.ceil(n / 4) });
+    return T('co.m.bus');
+  }
+  function coMeal() {
+    var n = Math.min(CO.n, 10);
+    if (CO.who === 'solo') return T('co.f.solo');
+    if (n <= 4) return T(CO.who === 'family' ? 'co.f.family' : 'co.f.small');
+    if (n <= 9) return T('co.f.mid');
+    return T('co.f.big');
+  }
+  function coTips() {
+    return [T('co.t.' + CO.who + '1'), T('co.t.' + CO.who + '2')].concat(CO.n >= 10 ? [T('co.t.big')] : []);
+  }
+  function coRules(p) {
+    var out = {};
+    if (p.id === 'c30') return out;          // 한 달 살기는 생활 동선이라 그대로 둡니다.
+    function add(src) {
+      Object.keys(src || {}).forEach(function (ref) {
+        var r = src[ref], o = out[ref] || (out[ref] = { a: [] });
+        if (r.n) { o.n = r.n; o.h = r.h; o.k = r.k; o.a = []; }
+        if (r.a && o.a.indexOf(r.a) === -1) o.a.push(r.a);
+      });
+    }
+    add(CO_STOP[CO.who]);
+    if (CO.n >= 5) add(CO_STOP.big5);
+    if (CO.n >= 10) add(CO_STOP.big10);
+    return out;
+  }
+  function coStop(s, rules, seen) {
+    var key = String(s.ref), r = rules[key] || null;
+    if (r && seen[key]) r = r.n ? { n: r.n, h: r.h, k: r.k, a: [] } : null;   // 같은 장소가 다시 나오면 메모는 한 번만
+    seen[key] = 1;
+    var tuned = !!(r && (r.n || r.a.length));
+    var href = r && r.n ? r.h : refLink(s.ref);
+    var nm = r && r.n ? esc(T(r.n)) : Lx(s.name);
+    var notes = (s.note && !(r && r.n && !r.k) ? '<p>' + Lx(s.note) + '</p>' : '') +
+      (r ? r.a.map(function (k) { return '<p class="co-note">' + esc(T(k)) + '</p>'; }).join('') : '');
+    return '<div class="stop' + (tuned ? ' tuned' : '') + '"><span class="t">' + esc(L(s.t)) + '</span><div><b>' + (href ? '<a href="' + href + '">' + nm + '</a>' : nm) + '</b>' +
+      (tuned ? ' <span class="co-badge">' + T('co.pl.tuned') + '</span>' : '') + notes + '</div></div>';
+  }
+  function coStays(p) {
+    var who = CO.who, n = Math.min(CO.n, 10), pref = CO_AREAS[p.id] || [];
+    return GJ.stays.items.map(function (s) {
+      var g = s.groups || [], b = 0;
+      if (who === 'solo') b += /게스트하우스|호스텔/.test(s.cls) ? 14 : /미니호텔|모텔|비즈니스/.test(s.cls) ? 8 : -30;
+      else b += g.indexOf(who) !== -1 ? 10 : -30;
+      if (n >= 5) b += (s.type === 'home' || /가족|리조트|콘도|호스텔|독채/.test(s.cls)) ? 8 : -12;
+      if (n >= 10) b += g.indexOf('group') !== -1 ? 12 : -20;
+      if (s.area !== '경주' && pref.indexOf(areaKey(s.area)) !== -1) b += 12;  // 일정의 숙소 권역을 우선. 위치가 '경주'로만 적힌 곳은 권역을 모릅니다.
+      return { s: s, v: scoreStay(s) + b };
+    }).sort(function (a, b) { return b.v - a.v; }).slice(0, 3).map(function (o) { return o.s; });
+  }
+  function coFood(p) {
+    var who = CO.who, n = CO.n, pref = CO_AREAS[p.id] || [];
+    var need = who === 'solo' ? '혼밥' : (n >= 5 || who === 'group') ? '단체석' : who === 'family' ? '유아 의자' : '예약 가능';
+    var items = Object.keys(PLACES).map(function (k) { return PLACES[k]; }).filter(function (x) {
+      var cat = FOOD_CAT[x.kid], tags = x.tags || [];
+      var meal = cat ? cat !== 'snack' : (x._hw === 'meal' || x._hw === 'bunsik');
+      if (!meal || tags.indexOf(need) === -1) return false;
+      return !(who === 'family' && (tags.indexOf('노키즈존') !== -1 || tags.indexOf('부분 노키즈존') !== -1));
+    }).map(function (x) {
+      var b = pref.indexOf(areaKey(x.area || (x._hw ? '황리단길' : ''))) !== -1 ? 4 : 0;
+      if (who === 'family' && (x.tags || []).indexOf('유아 의자') !== -1) b += 3;
+      return { x: x, v: scorePlace(x) + b };
+    }).sort(function (a, b) { return b.v - a.v; }).slice(0, 3).map(function (o) { return o.x; });
+    return { need: need, items: items };
+  }
+  function coFoodSub(x) {   // 다른 언어에서는 번역된 설명이 없으면 분야 이름으로
+    if (ko()) return x.sub || '';
+    var t = x.sub && I.tx(x.sub);
+    if (t) return t;
+    var c = FOOD_CAT[x.kid] ? GJ.food.categories.filter(function (k) { return k.id === FOOD_CAT[x.kid]; })[0] : (x._hw ? hwCat(x._hw) : null);
+    return c ? L(c.label) : '';
+  }
+  function coList(rows) {   // 사진 · 이름 · 설명 · 오른쪽 값. 누르면 상세 정보창
+    if (!rows.length) return '';
+    return '<ul class="near">' + rows.map(function (x) {
+      var ph = photoOf(x.key, x.o);
+      return '<li><button type="button" data-open="' + x.key + '">' + (ph ? '<img src="' + esc(ph.u) + '" alt="" loading="lazy">' : '<span class="ph-none"></span>') +
+        '<span><b>' + esc(dispName(x.name).main) + '</b><small>' + esc(x.sub || '') + '</small></span><em class="num">' + esc(x.right || '') + '</em></button></li>';
+    }).join('') + '</ul>';
+  }
+
   function pageCourses(q) {
     var C = GJ.courses;
-    var active = q.id && C.plans.some(function (p) { return p.id === q.id; }) ? q.id : 'c1';
+    var has = function (id) { return C.plans.some(function (p) { return p.id === id; }); };
+    if (q.id && !QUIET && has(q.id)) CO.plan = q.id;      // 다른 화면의 링크로 들어오면 그 일정 (언어만 바꿀 때는 고른 값 유지)
+    if (!has(CO.plan)) CO.plan = 'c1';
+    coFix();
     var chipItems = C.plans.map(function (p) { return { id: p.id, label: L(p.label) }; });
+    var whoItems = CO_WHO.map(function (w) { return { id: w, label: T('co.who.' + w) }; });
     var html = pageHero(T('co.title'), T('co.lead'), 'tumuli', T('c.asOf', { d: C.updated })) +
-      '<section class="sec" id="plan"><div class="wrap-wide">' + chipsHtml(chipItems, active, 'plan') + '<div id="plan-body" style="margin-top:8px"></div></div></section>' +
+      '<section class="sec" id="plan"><div class="wrap-wide"><div class="planner">' +
+      '<div class="filter"><span class="filter-label">' + T('co.pl.len') + '</span>' + chipsHtml(chipItems, CO.plan, 'plan') + '</div>' +
+      '<div class="filter"><span class="filter-label">' + T('co.pl.who') + '</span>' + chipsHtml(whoItems, CO.who, 'who') + '</div>' +
+      '<div class="filter"><span class="filter-label">' + T('co.pl.size') + '</span><div id="co-size"></div></div>' +
+      '</div><div id="plan-body"></div></div></section>' +
       '<section class="sec alt" id="basics"><div class="wrap"><div class="sec-head"><h2 class="h2">' + T('co.basics') + '</h2></div>' + CH.zonesChart() + CH.budget() + '<ul class="bullets">' + C.basics.map(function (b) { return '<li>' + Lx(b) + '</li>'; }).join('') + '</ul></div></section>';
-    function body(id) {
-      var p = C.plans.filter(function (x) { return x.id === id; })[0];
-      $('#plan-body').innerHTML = '<div class="plan"><p class="eyebrow">' + esc(L(p.label)) + '</p><h2 class="h2">' + Lx(p.title) + '</h2>' +
-        '<div class="plan-meta"><div><span>' + T('co.who') + '</span>' + Lx(p.who) + '</div><div><span>' + T('co.budget') + '</span>' + Lx(p.budget) + '</div><div><span>' + T('co.stayArea') + '</span>' + Lx(p.stay) + '</div></div>' +
+    function sizeChips() {
+      var r = CO_N[CO.who], items = [];
+      for (var i = r[0]; i <= r[1]; i++) items.push({ id: String(i), label: coNLabel(i) });
+      $('#co-size').innerHTML = chipsHtml(items, String(CO.n), 'size') + (r[0] === r[1] ? '<p class="tiny co-hint">' + T('co.n.hint') + '</p>' : '');
+      bindChips($('#co-size'), 'size', function (id) { CO.n = +id; coSave(); body(); });
+      // 좁은 화면에서 고른 칩이 가로 스크롤 밖에 있으면 보이게 (세로 스크롤은 건드리지 않음)
+      var sel = $('#co-size [aria-selected="true"]'), row = sel && sel.parentNode;
+      if (row && row.scrollWidth > row.clientWidth) row.scrollLeft += sel.getBoundingClientRect().left - row.getBoundingClientRect().left - 16;
+    }
+    function body() {
+      var p = C.plans.filter(function (x) { return x.id === CO.plan; })[0];
+      var month = p.id === 'c30', rules = coRules(p), seen = {};
+      var party = CO.who === 'solo' ? T('co.who.solo') : T('co.who.' + CO.who) + ' · ' + coNLabel(CO.n);
+      var fd = coFood(p), stays = month ? [] : coStays(p);
+      $('#plan-body').innerHTML = '<div class="plan"><p class="eyebrow">' + esc(L(p.label)) + ' · ' + esc(party) + '</p><h2 class="h2">' + Lx(p.title) + '</h2>' +
+        '<div class="plan-meta">' +
+        '<div><span>' + T('co.who') + '</span>' + Lx(p.who) + '</div>' +
+        '<div><span>' + T('co.budget') + '</span>' + (month ? Lx(p.budget) : coBudget(p)) + '</div>' +
+        '<div><span>' + T('co.stayArea') + '</span>' + Lx(p.stay) + '<small>' + esc(coRooms(p)) + '</small></div>' +
+        '<div><span>' + T('co.pl.move') + '</span>' + esc(coMove()) + '</div>' +
+        '<div><span>' + T('co.pl.meal') + '</span>' + esc(coMeal()) + '</div>' +
+        '</div>' +
         '<div class="days">' + p.days.map(function (d) {
-          return '<div class="day"><h3 class="h4">' + Lx(d.title) + '</h3>' + d.stops.map(function (s) {
-            var href = refLink(s.ref);
-            var nm = Lx(s.name);
-            return '<div class="stop"><span class="t">' + esc(L(s.t)) + '</span><div><b>' + (href ? '<a href="' + href + '">' + nm + '</a>' : nm) + '</b>' + (s.note ? '<p>' + Lx(s.note) + '</p>' : '') + '</div></div>';
-          }).join('') + '</div>';
+          return '<div class="day"><h3 class="h4">' + Lx(d.title) + '</h3>' + d.stops.map(function (s) { return coStop(s, rules, seen); }).join('') + '</div>';
         }).join('') + '</div>' +
+        '<div class="co-recs">' +
+        '<section class="co-rec"><h3 class="h4">' + T('co.pl.stays') + '</h3>' + (month ?
+          '<p class="tiny">' + T('co.pl.monthStay') + '</p><a class="go sm" href="#/stays?sec=month">' + T('st.month') + '</a>' :
+          '<p class="tiny">' + T('co.pl.staysNote') + '</p>' + coList(stays.map(function (s) {
+            return { key: 's:' + s.id, o: s, name: s.name, sub: I.auto(s.cls) + ' · ' + I.name(s.area), right: s.ref ? I.won(s.ref) : '' };
+          }))) + '</section>' +
+        '<section class="co-rec"><h3 class="h4">' + T('co.pl.food') + '</h3><p class="tiny">' + T('co.pl.foodNote', { tag: esc(I.auto(fd.need)) }) + '</p>' +
+        coList(fd.items.map(function (x) { return { key: placeKey(x), o: x, name: x.name, sub: coFoodSub(x), right: scorePlace(x).toFixed(1) }; })) + '</section>' +
+        '</div>' +
+        '<div class="co-tips"><h3 class="h4">' + T('co.pl.tips') + '</h3><ul class="bullets">' + coTips().map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul></div>' +
         (p.tips ? '<div class="sec-head" style="margin-top:28px;margin-bottom:12px"><h3 class="h4">' + T('co.tips') + '</h3></div><ul class="bullets">' + p.tips.map(function (t) { return '<li>' + Lx(t) + '</li>'; }).join('') + '</ul>' : '') +
         '</div>';
+      mo($('#plan-body'));
     }
     return {
       html: html,
       lnav: { title: T('co.title'), href: '#/courses', links: [['#plan', T('nav.courses')], ['#basics', T('co.basics')]] },
       mount: function (root) {
-        body(active); bindChips(root, 'plan', body);
+        sizeChips(); body();
+        bindChips(root, 'plan', function (id) { CO.plan = id; coSave(); body(); });
+        bindChips(root, 'who', function (id) {
+          var r = CO_N[CO.who];
+          if (r[0] === r[1]) CO.n = 0;            // 혼자·커플에서 바꾸면 새 동행의 기본 인원으로
+          CO.who = id; coFix(); coSave(); sizeChips(); body();
+        });
         // 경비 차트의 줄을 누르면 그 일정으로 바꾸고 이동
         $$('[data-plan-go]', root).forEach(function (b) {
           b.addEventListener('click', function () {
@@ -1092,8 +1282,9 @@
       }).join('') + (function () {
         // 카드·상세 정보창 사진 (data/photos.js). 같은 파일은 한 번만 적습니다.
         var seen = {}, out = '';
-        Object.keys(PH.list).forEach(function (k) {
-          var p = PH.list[k];
+        var all = Object.keys(PH.list).map(function (k) { return PH.list[k]; });
+        Object.keys(PH.dish || {}).forEach(function (k) { all = all.concat(PH.dish[k]); });
+        all.forEach(function (p) {
           if (p.local || !p.t || seen[p.t]) return;
           seen[p.t] = 1;
           out += '<li><a href="https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(p.t.replace(/ /g, '_')) + '" target="_blank" rel="noopener">' + esc(p.t) + '</a> — ' + esc(p.by || '') + ', ' + esc(p.lic) + '</li>';

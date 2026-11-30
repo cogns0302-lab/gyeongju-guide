@@ -173,13 +173,22 @@
     return '<a href="' + m.url + '" target="_blank" rel="noopener"><i class="play" aria-hidden="true"></i><span><b>' + esc(ko() ? m.show : (I.tx(m.show) || m.show)) + '</b><span>' + esc(meta) + esc(flags) + (note ? '<br>' + esc(note) : '') + '</span></span></a>';
   }
 
+  /* 블루리본 서베이: blue = 리본 개수, bluer = 선정 연도(전국판), red = 레드리본 선정 */
+  function ribbonBadges(p) {
+    var b = '';
+    if (p.blue) b += '<span class="badge blue-ribbon">' + (p.bluer ? T('dt.blueEd', { n: p.blue, y: p.bluer }) : T('dt.blue', { n: p.blue })) + '</span>';
+    else if (p.bluer) b += '<span class="badge blue-ribbon">' + T('dt.blueSel', { y: p.bluer }) + '</span>';
+    if (p.red) b += '<span class="badge red-ribbon">' + T('dt.red') + '</span>';
+    return b;
+  }
+
   /* 맛집·가게 카드 */
   function placeCard(p, rank, opt) {
     opt = opt || {};
     var key = placeKey(p);
     var sc = scorePlace(p);
     var badges = ratingBadges(p);
-    if (p.blue) badges += '<span class="badge blue-ribbon">' + T('dt.blue', { n: p.blue }) + '</span>';
+    badges += ribbonBadges(p);
     if (p.kakaoRank) badges += '<span class="badge dark">' + T('c.kakaoRank', { n: p.kakaoRank }) + '</span>';
     if (p.local) badges += '<span class="badge ok">' + T('c.local') + '</span>';
     if (p.official) badges += '<span class="badge ok">' + T('c.official') + '</span>';
@@ -206,7 +215,7 @@
     return '<article class="row-card" data-id="' + (p.kid || p.id) + '">' +
       '<div class="rank">' + rank + '</div>' +
       '<div><h3 class="h4"><button type="button" class="name-btn" data-open="' + key + '">' + esc(d.main) + '</button></h3>' + (d.sub ? '<div class="tiny" lang="ko">' + esc(d.sub) + '</div>' : '') +
-      '<div class="badges">' + ratingBadges(p) + '</div></div>' +
+      '<div class="badges">' + ratingBadges(p) + ribbonBadges(p) + '</div></div>' +
       '<div class="row-info"><b>' + txt(p.feat) + '</b><br>' + esc(I.auto(p.hours)) + '<br>' + esc(parkingText(p)) +
       '<div style="padding-top:6px">' + moreBtn(key) + '</div></div>' +
       '<div class="score"><b>' + sc.toFixed(1) + '</b><span>' + T('c.score') + '</span></div>' +
@@ -313,6 +322,14 @@
       GJ.photospots.items.forEach(function (a) { var d = km(o, a); if (d < bd && PH.list['p:' + a.id]) { bd = d; best = PH.list['p:' + a.id]; } });
       return photoSrc(best || PH.list[areaKey(o.area)], 'a');
     }
+    if (key.charAt(0) === 'f' && PH.menu && PH.dish) {
+      // 맛집: 대표 메뉴와 같은 종류 음식 사진(메뉴 예시). 같은 메뉴 가게끼리 다른 사진이 되도록 돌려 씁니다.
+      var dk = PH.menu[o.kid || o.id], dl = dk && PH.dish[dk];
+      if (dl && dl.length) {
+        if (DISH_PICK[key] == null) { DISH_SEQ[dk] = (DISH_SEQ[dk] || 0) + 1; DISH_PICK[key] = DISH_SEQ[dk] - 1; }
+        return photoSrc(dl[DISH_PICK[key] % dl.length], 'm');
+      }
+    }
     if (key.charAt(0) === 'f' || key.charAt(0) === 's') {
       // 같은 권역 가게가 모두 같은 사진이 되지 않도록 권역 풍경 몇 장을 id에 따라 나눠 씁니다.
       // 처음 보이는 순서대로 돌려 써서 나란히 놓인 카드끼리 겹치지 않게 하고, 한 번 정한 사진은 상세 정보창에서도 그대로 씁니다.
@@ -323,7 +340,8 @@
     }
     return null;
   }
-  var AREA_PICK = {}, AREA_SEQ = {};
+  var AREA_PICK = {}, AREA_SEQ = {}, DISH_PICK = {}, DISH_SEQ = {};
+  function phTag(k) { return k === 'a' ? '<span class="ph-tag">' + T('dt.area') + '</span>' : k === 'm' ? '<span class="ph-tag">' + T('dt.menuEx') + '</span>' : ''; }
   // 권역 중심 좌표(어림값): 좌표가 없는 숙소의 '가까운 곳'을 찾을 때만 씁니다.
   var AREA_CENTER = {
     'area:hwangnidan': { lat: 35.8357, lng: 129.2110 }, 'area:bomun': { lat: 35.8420, lng: 129.2830 }, 'area:bulguksa': { lat: 35.7900, lng: 129.3320 },
@@ -343,7 +361,7 @@
   function photoBtn(key, o, name) {
     var ph = photoOf(key, o), d = dispName(name);
     return '<button type="button" class="card-photo" data-open="' + key + '" aria-label="' + esc(T('dt.open', { n: d.main })) + '">' +
-      (ph ? '<img src="' + esc(ph.u) + '" alt="" loading="lazy" decoding="async">' + (ph.k === 'a' ? '<span class="ph-tag">' + T('dt.area') + '</span>' : '')
+      (ph ? '<img src="' + esc(ph.u) + '" alt="" loading="lazy" decoding="async">' + phTag(ph.k)
         : '<span class="ph-none" aria-hidden="true">' + esc(d.main.slice(0, 1)) + '</span>') + '</button>';
   }
   function titleBtn(key, name, cls) {
@@ -411,8 +429,8 @@
     // 사진
     if (ph) {
       var credit = ph.own ? esc(ph.by || '') : (ph.by ? esc(ph.by) + ' · ' : '') + esc(ph.lic || '') + ' · <a href="https://commons.wikimedia.org/wiki/File:' + encodeURIComponent(String(ph.file || '').replace(/ /g, '_')) + '" target="_blank" rel="noopener">Wikimedia Commons</a>';
-      html += '<figure class="dt-photo"><img src="' + esc(ph.u) + '" alt="">' + (ph.k === 'a' ? '<span class="ph-tag">' + T('dt.area') + '</span>' : '') +
-        '<figcaption>' + T('dt.photoBy') + ': ' + credit + (ph.k === 'a' && (k === 'f' || k === 's') ? ' · ' + T('dt.areaNote') : '') + '</figcaption></figure>';
+      html += '<figure class="dt-photo"><img src="' + esc(ph.u) + '" alt="">' + phTag(ph.k) +
+        '<figcaption>' + T('dt.photoBy') + ': ' + credit + (ph.k === 'a' && (k === 'f' || k === 's') ? ' · ' + T('dt.areaNote') : ph.k === 'm' ? ' · ' + T('dt.menuNote') : '') + '</figcaption></figure>';
     }
     // 머리
     var eyebrow = '', ring = '';
@@ -431,7 +449,7 @@
 
     if (k === 'f') {
       var badges = '';
-      if (o.blue) badges += '<span class="badge blue-ribbon">' + T('dt.blue', { n: o.blue }) + '</span>';
+      badges += ribbonBadges(o);
       if (o.kakaoRank) badges += '<span class="badge dark">' + T('c.kakaoRank', { n: o.kakaoRank }) + '</span>';
       if (o.local) badges += '<span class="badge ok">' + T('c.local') + '</span>';
       if (o.official) badges += '<span class="badge ok">' + T('c.official') + '</span>';

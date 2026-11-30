@@ -130,6 +130,8 @@
     'dt.open': ['{n} 자세히 보기', 'Open details for {n}', '{n}の詳細を見る', '查看{n}详情'],
     'dt.more': ['자세히 보기', 'View details', '詳しく見る', '查看详情'],
     'dt.area': ['주변 풍경', 'Nearby scenery', '周辺の風景', '周边风景'],
+    'dt.menuEx': ['메뉴 예시', 'Dish example', 'メニュー例', '菜品示例'],
+    'dt.menuNote': ['대표 메뉴와 같은 종류 음식의 예시 사진이며, 이 가게의 실제 음식은 아닙니다.', 'An example photo of the same kind of dish as the signature menu, not this restaurant\'s actual food.', '看板メニューと同じ種類の料理の例で、この店の実際の料理ではありません。', '与招牌菜同类菜品的示例照片，并非本店实际菜品。'],
     'dt.areaNote': ['매장 사진이 아닌 주변 풍경입니다', 'Not a photo of this business; it shows the surrounding area', '店舗の写真ではなく周辺の風景です', '并非店铺照片，而是周边风景'],
     'dt.photoBy': ['사진', 'Photo', '写真', '图片'],
     'dt.ratings': ['평점', 'Ratings', '評価', '评分'],
@@ -152,6 +154,9 @@
     'dt.byArea': ['(권역 기준)', '(by area)', '(エリア基準)', '（按区域）'],
     'dt.route': ['길찾기', 'Directions', '経路案内', '导航'],
     'dt.blue': ['블루리본 {n}개', 'Blue Ribbon ×{n}', 'ブルーリボン{n}個', '蓝丝带{n}枚'],
+    'dt.blueEd': ['블루리본 {n}개 · {y} 선정', 'Blue Ribbon ×{n} · {y} guide', 'ブルーリボン{n}個・{y}年版選定', '蓝丝带{n}枚 · {y}年版入选'],
+    'dt.blueSel': ['블루리본 서베이 {y} 선정', 'Blue Ribbon Survey {y} pick', 'ブルーリボン・サーベイ{y}年版選定', '蓝丝带指南{y}年版入选'],
+    'dt.red': ['레드리본 선정', 'Red Ribbon pick', 'レッドリボン選定', '红丝带入选'],
     // 인포그래픽 (assets/charts.js)
     'ch.q': ['품질', 'Quality', '品質', '质量'],
     'ch.b': ['화제성', 'Buzz', '話題性', '热度'],

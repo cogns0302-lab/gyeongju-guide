@@ -316,6 +316,10 @@
     var p = PH.list[key];
     if (p) return photoSrc(p);
     if (!o) return null;
+    // AI 생성 예시 이미지(data/ai-photos.js): 맛집·황리단길 가게는 kid, 숙소는 's:' + id
+    // 주차장은 'k:' + id
+    var ai = PH.ai && ((o.kid && PH.ai[o.kid]) || (o.id && PH.ai[key.charAt(0) + ':' + o.id]));
+    if (ai) return { u: ai.u, by: T('dt.aiEx') + ' · Google Gemini', k: 'g', own: true };
     if (key.charAt(0) === 'k') {                       // 주차장: 가까운 관광지·포토스팟 사진
       var best = null, bd = 1.6;
       GJ.attractions.items.forEach(function (a) { var d = km(o, a); if (d < bd && PH.list['a:' + a.id]) { bd = d; best = PH.list['a:' + a.id]; } });
@@ -341,7 +345,7 @@
     return null;
   }
   var AREA_PICK = {}, AREA_SEQ = {}, DISH_PICK = {}, DISH_SEQ = {};
-  function phTag(k) { return k === 'a' ? '<span class="ph-tag">' + T('dt.area') + '</span>' : k === 'm' ? '<span class="ph-tag">' + T('dt.menuEx') + '</span>' : ''; }
+  function phTag(k) { return k === 'a' ? '<span class="ph-tag">' + T('dt.area') + '</span>' : k === 'm' ? '<span class="ph-tag">' + T('dt.menuEx') + '</span>' : k === 'g' ? '<span class="ph-tag">' + T('dt.aiEx') + '</span>' : ''; }
   // 권역 중심 좌표(어림값): 좌표가 없는 숙소의 '가까운 곳'을 찾을 때만 씁니다.
   var AREA_CENTER = {
     'area:hwangnidan': { lat: 35.8357, lng: 129.2110 }, 'area:bomun': { lat: 35.8420, lng: 129.2830 }, 'area:bulguksa': { lat: 35.7900, lng: 129.3320 },
@@ -455,15 +459,33 @@
       if (o.official) badges += '<span class="badge ok">' + T('c.official') + '</span>';
       if (o.award) badges += '<span class="badge">' + esc(L(o.award)) + '</span>';
       if (badges) html += '<div class="badges dt-badges">' + badges + '</div>';
+      // 대표 메뉴 + 방문자 후기 요약을 맨 위에(data/reviews.js)
+      var RV = (GJ.reviews || {})[o.kid], menuSrc = RV && RV.menu && RV.menu.length ? RV.menu : (o.menu || []);
+      var mName = function (n) { return ko() ? esc(n) : (I.tx(n) ? esc(I.tx(n)) + ' <span class="menu-ko" lang="ko">' + esc(n) + '</span>' : '<span lang="ko">' + esc(n) + '</span>'); };
+      if (menuSrc.length) {
+        var s0 = menuSrc[0];
+        html += '<section class="dt-sig"><p class="eyebrow">' + T('dt.sigMenu') + '</p><div class="dt-sig-row"><b class="dt-sig-name">' + mName(s0[0]) + '</b>' +
+          (s0[1] ? '<b class="num">' + I.won(s0[1]) + '</b>' : '') + '</div>' + (s0[2] && ko() ? '<p class="tiny">' + esc(s0[2]) + '</p>' : '') + '</section>';
+      }
+      if (RV && RV.rv && RV.rv.length) {
+        var tot = (RV.st || []).reduce(function (a, x) { return Math.max(a, x[1]); }, 1);
+        html += dsec(T('dt.rvSum'),
+          '<ul class="dt-rv" lang="ko">' + RV.rv.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' +
+          (RV.st && RV.st.length ? '<p class="tiny dt-sub">' + T('dt.likes') + '</p><div class="dt-likes">' + RV.st.map(function (x) {
+            return '<div class="dt-like"><span>' + esc(I.auto(x[0])) + '</span><i style="--w:' + Math.round(x[1] / tot * 100) + '%"></i><b class="num">' + I.num(x[1]) + '</b></div>';
+          }).join('') + '</div>' : '') +
+          (RV.kw && RV.kw.length ? '<div class="badges dt-kw" lang="ko">' + RV.kw.map(function (k2) { return '<span class="badge">' + esc(k2) + '</span>'; }).join('') + '</div>' : '') +
+          '<p class="tiny">' + T('dt.rvSrc') + '</p>');
+      }
       var g = o.kid ? GJ.google.byKid[o.kid] : null, rb = '';
       if (o.k && o.k[0] != null && o.k[1] > 0) rb += rbar(T('c.kakao'), o.k[0], 5, o.k[0].toFixed(1), o.k[1]);
       if (g) rb += rbar('Google', g[0], 5, g[0].toFixed(1), g[1], 'blue');
       if (o.blog) rb += '<p class="tiny">' + T('c.blog', { n: I.num(o.blog) }) + '</p>';
       html += dsec(T('dt.ratings'), rb ? '<div class="bars">' + rb + '</div>' : '');
-      if (o.menu && o.menu.length) {
-        html += dsec(T('dt.menu'), '<ul class="dt-menu">' + o.menu.map(function (m, i) {
-          var nm = ko() ? esc(m[0]) : (I.tx(m[0]) ? esc(I.tx(m[0])) + ' <span class="menu-ko" lang="ko">' + esc(m[0]) + '</span>' : '<span lang="ko">' + esc(m[0]) + '</span>');
-          return '<li><span>' + (i === 0 ? '<span class="badge dark">' + T('dt.sig') + '</span> ' : '') + nm + '</span><b class="num">' + (m[1] ? I.won(m[1]) : '') + '</b></li>';
+      if (menuSrc.length) {
+        html += dsec(T('dt.menuBoard'), '<ul class="dt-menu">' + menuSrc.map(function (m, i) {
+          return '<li><span>' + (i === 0 ? '<span class="badge dark">' + T('dt.sig') + '</span> ' : '') + mName(m[0]) +
+            (m[2] && ko() ? '<small class="tiny dt-mdesc">' + esc(m[2]) + '</small>' : '') + '</span><b class="num">' + (m[1] ? I.won(m[1]) : '') + '</b></li>';
         }).join('') + '</ul>');
       }
       html += dsec(T('dt.good'), listLi(o.pros) + ((o.tags || []).length ? '<div class="badges">' + o.tags.map(function (t) { return '<span class="badge">' + esc(I.auto(t)) + '</span>'; }).join('') + '</div>' : ''));
@@ -481,12 +503,24 @@
     }
 
     if (k === 's') {
+      var mNameS = function (n) { return ko() ? esc(n) : '<span lang="ko">' + esc(n) + '</span>'; };
       var S = GJ.stays, plats = {}; S.platforms.forEach(function (p) { plats[p.id] = p; });
       var tier = S.tiers.filter(function (t) { return t.id === o.tier; })[0], type = S.types.filter(function (t) { return t.id === o.type; })[0];
       var rb2 = Object.keys(o.r || {}).map(function (pk) {
         var v = o.r[pk], p = plats[pk], sc = p.scale || 5;
         return rbar(L(p.name), v[0], sc, v[0] + '/' + sc, v[1], pk === 'g' || pk === 'k' ? 'blue' : '');
       }).join('');
+      // 객실 종류·가격·편의시설(data/rooms.js)
+      var RM = (GJ.rooms || {})[o.id];
+      if (RM) {
+        var rl = (RM.rooms || []).map(function (r) {
+          return '<li><span>' + mNameS(r[0]) + '<small class="tiny dt-mdesc">' + esc(I.auto(r[1])) + '</small></span><b class="num">' + (r[2] ? I.won(r[2]) + '~' : '<span class="tiny">' + T('dt.roomAsk') + '</span>') + '</b></li>';
+        }).join('');
+        html += dsec(T('dt.rooms'), (rl ? '<ul class="dt-menu">' + rl + '</ul>' : '') +
+          (RM.ci ? '<p class="tiny">' + esc(I.auto(RM.ci)) + '</p>' : '') +
+          (RM.am ? '<div class="badges dt-kw">' + RM.am.split('·').map(function (a) { return '<span class="badge">' + esc(I.auto(a)) + '</span>'; }).join('') + '</div>' : '') +
+          '<p class="tiny">' + T('dt.roomSrc') + ' ' + (RM.y ? '<a href="https://www.yeogi.com/domestic-accommodations/' + RM.y + '" target="_blank" rel="noopener">' + T('dt.roomLink') + '</a>' : '') + '</p>');
+      }
       html += dsec(T('dt.ratings'), rb2 ? '<div class="bars">' + rb2 + '</div>' : '');
       html += dsec(T('dt.good'), listLi(o.pros) + (o.note ? '<p class="note">' + esc(txOnly(o.note)) + '</p>' : '') + (o.caution ? '<p class="note caution">' + esc(txOnly(o.caution)) + '</p>' : ''));
       html += dsec(T('dt.info'), '<dl class="facts">' + fact(T('c.price'), (o.ref ? esc(T('st.ref', { p: I.won(o.ref) })) + ' · ' : '') + esc(L(tier.label))) +
@@ -571,7 +605,13 @@
   }
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('[data-open]');
-    if (!b) return;
+    if (!b) {
+      // 카드·목록 줄의 빈 곳을 눌러도 상세 정보창을 엽니다(링크·버튼·지도 카드는 제외).
+      if (!e.target.closest || e.target.closest('a, button, input, select, label, summary, .lot')) return;
+      var card = e.target.closest('article.card, article.row-card');
+      b = card && card.querySelector('[data-open]');
+      if (!b) return;
+    }
     e.preventDefault();
     e.stopPropagation();
     openDetail(b.getAttribute('data-open'));

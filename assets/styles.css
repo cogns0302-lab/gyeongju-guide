@@ -202,6 +202,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .grid.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid.c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .card { position: relative; background: var(--tile); border-radius: var(--r); padding: 26px 26px 24px; display: flex; flex-direction: column; min-width: 0; }
+article.card:not(.lot):has([data-open]), article.row-card:has([data-open]) { cursor: pointer; }
 .sec.alt .card { background: #fff; }
 .card.link { transition: transform .35s var(--ease), box-shadow .35s var(--ease); }
 .card.link:hover { transform: translateY(-2px); box-shadow: 0 10px 30px rgba(0, 0, 0, .08); text-decoration: none; }
@@ -459,3 +460,19 @@ dialog.detail[open] { animation: dtin .45s var(--ease); }
   .plan-meta { grid-template-columns: 1fr; }
   .co-rec, .co-tips { padding: 20px 18px; }
 }
+
+/* 상세: 대표 메뉴·후기 요약 */
+.dt-sig { margin: 18px 0 6px; padding: 16px 18px; border-radius: var(--r); background: var(--tile); }
+.dt-sig .eyebrow { margin: 0 0 4px; }
+.dt-sig-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 19px; }
+.dt-sig .tiny { margin: 4px 0 0; }
+.dt-rv { margin: 0 0 14px; padding: 0; list-style: none; display: grid; gap: 8px; }
+.dt-rv li { position: relative; padding: 10px 14px 10px 30px; border-radius: 12px; background: var(--tile); line-height: 1.5; }
+.dt-rv li::before { content: "“"; position: absolute; left: 11px; top: 5px; font-size: 22px; color: var(--ink-3); }
+.dt-sub { margin: 4px 0 6px; }
+.dt-likes { display: grid; gap: 6px; margin-bottom: 12px; }
+.dt-like { display: grid; grid-template-columns: 64px 1fr 44px; align-items: center; gap: 10px; font-size: 14px; }
+.dt-like i { display: block; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--blue) var(--w), var(--tile) var(--w)); }
+.dt-like b { text-align: right; }
+.dt-kw { margin-bottom: 8px; }
+.dt-mdesc { display: block; color: var(--ink-3); margin-top: 2px; }
